@@ -1,0 +1,459 @@
+\documentclass[UTF8,11pt,a4paper]{ctexart}
+\usepackage[margin=25mm]{geometry}
+\usepackage{booktabs,amsmath,amssymb,graphicx,float}
+\graphicspath{{../research/plot/}{research/plot/}}
+\title{双向逐步回归驱动的沪深 A 股日频因子预测与开盘组合回测}
+\author{Jensen Smash}
+\date{2026 年 12 月 7 日}
+\begin{document}
+\maketitle
+\begin{abstract}
+本报告比较三种组合，以区分收益预测与组合构建在本次回测中的作用。2026 年 5 月 6 日至 7 月 31 日，逐步回归优化组合累计收益为 38.80\%，最大回撤为 8.39\%；同信号等权组合分别为 34.59\% 和 12.81\%。优化组合的样本期表现领先，但年化波动仍明显高于沪深 300，日均双边换手超过 100\%。
+\end{abstract}
+
+\section{引言}
+本文考察两种预测方法在开盘交易中的组合表现。首先，在相同等权选股规则下比较全因子与逐步回归信号；其次，对逐步回归信号分别采用等权选股和约束优化，比较收益、回撤和交易成本。三组账户使用相同的初始资金、交易日和开盘估值口径。
+
+\section{研究设计与数据}
+研究对象为沪深 A 股日频截面，基准为沪深 300 开盘指数。研究数据来自 Tushare，包括个股日频行情、指数行情与申万一级行业历史分类，按股票代码和交易日整理为日频面板。行业暴露使用对应日期的行业归属。32 个因子覆盖规模与估值、趋势与相对强弱、价格形态与成交均价偏离、波动与市场或行业敏感度、流动性与量价关系。
+
+三组账户的初始资金均为 100 万元，覆盖相同的 62 个交易日。前两组均按预测排名构建等权组合，便于比较两套信号的整体表现；后两组共用逐步回归预测，便于比较候选池和权重分配规则的联合影响。
+
+\section{预测方法与日期对齐}
+令 $X_{i,t}$ 表示股票 $i$ 在交易日 $t$ 收盘后的因子暴露，$y_{i,t}$ 表示从 $t-1$ 开盘至 $t$ 开盘的复权收益。在收益实现日 $t$，用 $X_{i,t-2}$ 对 $y_{i,t}$ 做无截距截面回归。实现上按股票将暴露滞后两条记录，与收益面板合并后取共同完整样本。
+
+以下用 $s$ 表示历史收益实现日，$t$ 表示当前信号日，$\mathcal I_s$ 为当日收益和滞后暴露均完整的股票集合。将 $X_{i,t}$ 记为列向量，$\widehat y_{i,t+2\mid t}$ 表示在 $t$ 日收盘预测的、从 $t+1$ 开盘到 $t+2$ 开盘的收益。
+
+\subsection{全因子截面回归}
+每日在共同截面上用全部 32 个因子拟合无截距最小二乘回归：
+\begin{equation}
+ \widehat\beta_s^{\mathrm{all}}
+ =\underset{b\in\mathbb R^{32}}{\arg\min}
+ \sum_{i\in\mathcal I_s}\bigl(y_{i,s}-X_{i,s-2}^{\top}b\bigr)^2 .
+\end{equation}
+在信号日对最近 20 个交易日的系数等权平均，再乘以该股票当日收盘的暴露：
+\begin{equation}
+ \bar\beta_t^{\mathrm{all}}=\frac{1}{20}\sum_{j=0}^{19}\widehat\beta_{t-j}^{\mathrm{all}},
+ \qquad
+ \widehat y^{\mathrm{all}}_{i,t+2\mid t}=X_{i,t}^{\top}\bar\beta_t^{\mathrm{all}} .
+\end{equation}
+
+\subsection{双向逐步截面回归}
+对每个非空候选因子集合 $S$，取暴露的对应分量 $X_{i,s-2,S}$，估计子模型系数并计算截面拟合值：
+\begin{equation}
+ \widehat b_s(S)=\underset{b\in\mathbb R^{|S|}}{\arg\min}
+ \sum_{i\in\mathcal I_s}(y_{i,s}-X_{i,s-2,S}^{\top}b)^2,
+ \qquad \tilde y_{i,s}(S)=X_{i,s-2,S}^{\top}\widehat b_s(S).
+\end{equation}
+候选集合的评分为当日截面上的有符号 Spearman 秩相关：
+\begin{equation}
+ Q_s(S)=\operatorname{corr}_{i\in\mathcal I_s}
+ \bigl(\operatorname{rank}_i(y_{i,s}),\operatorname{rank}_i(\tilde y_{i,s}(S))\bigr).
+\end{equation}
+以评分最高的有效单因子为起点，逐轮尝试加入或剔除一个因子，保留非空、满列秩且能提高评分的组合。当所有单步变动均不能改善评分时，记最终名单为 $S_s$。这一评分用于历史截面的模型选择。
+
+在有效回归日，将 $\widehat b_s(S_s)$ 按因子名放回 32 维向量 $\widehat\beta_s^{\mathrm{step}}$，未入选分量置零。信号日的系数采用有限窗口指数加权，窗口为 20 个交易日、半衰期为 10 个交易日：
+\begin{equation}
+ \omega_j=\frac{2^{-j/10}}{\sum_{h=0}^{19}2^{-h/10}},\qquad
+ \bar\beta_t^{\mathrm{step}}=\sum_{j=0}^{19}\omega_j\widehat\beta_{t-j}^{\mathrm{step}},
+ \qquad
+ \widehat y^{\mathrm{step}}_{i,t+2\mid t}=X_{i,t}^{\top}\bar\beta_t^{\mathrm{step}} .
+\end{equation}
+其中 $j=0$ 对应最新收益实现日。即使某因子当天未入选，它在此前窗口内的有效系数仍可能对当日预测有贡献。
+
+\section{组合构建与执行}
+\subsection{候选股票、持仓和计量时点}
+两组等权策略分别按全因子预测和逐步回归预测排序，在合格股票中取前 30 名分配等权目标。优化策略使用逐步回归信号。以 $t+1$ 日开盘调仓为例，新候选须满足开盘可买、预测收益至少为 0.1\%、此前 120 个交易日风险数据完整等条件，并排除 ST 和退市整理期股票。可调整的旧持仓也进入优化集合 $\mathcal C$，预测低于门槛的旧仓由优化器决定其目标权重。停牌或强制卖出受阻的仓位按固定仓位处理。
+
+以下省略调仓日期下标。令 $A$ 为当日强制卖出结算后、常规调仓前的总资产。对 $i\in\mathcal C$，$w_i^0$ 为当前持仓市值除以 $A$，新候选的 $w_i^0=0$；决策变量 $w_i$ 是以同一资产基数计量的目标权重。记 $f$ 为全部固定持仓占 $A$ 的比例，$f_g$ 为其中行业 $g$ 的占比。令 $H_{gi}$ 在股票 $i$ 属于行业 $g$ 时为 1，否则为 0，则行业总权重为 $W_g(w)=f_g+\sum_{i\in\mathcal C} H_{gi}w_i$。
+
+\subsection{目标函数与交易约束}
+记 $(x)_+=\max(x,0)$，$\Delta w_i=w_i-w_i^0$。常规调仓费用占总资产的比例为
+\begin{equation}
+ C(\Delta w)=c_b\sum_{i\in\mathcal C}(\Delta w_i)_+
+             +c_s\sum_{i\in\mathcal C}(-\Delta w_i)_+ .
+\end{equation}
+设 $\hat\mu_i=\widehat y^{\mathrm{step}}_{i,t+2\mid t}$，$\Sigma$ 为优化集合在本次开盘前估计的日收益协方差矩阵。给定行业阈值 $K$，每日求解
+\begin{equation}
+\begin{aligned}
+ \max_w\quad & \hat\mu^\top w-C(\Delta w)-\lambda_r w^\top\Sigma w\\
+             & {}-\lambda_w\sum_{i\in\mathcal C}w_i^2
+                  -\lambda_g\sum_g\bigl(W_g(w)-K\bigr)_+^2,\\
+ \text{约束}\quad & \ell_i\le w_i\le u_i\quad(i\in\mathcal C),\\
+ & \sum_{i\in\mathcal C} w_i+C(\Delta w)\le 1-f .
+\end{aligned}
+\end{equation}
+
+\paragraph{预期收益。}
+$\hat\mu^\top w$ 为可调整仓位对下一开盘至再下一开盘的预期收益贡献。预测值和权重均以小数计量。两只股票的预期收益不同时，增持高预测股票能否提高目标值，还取决于其增量费用、协方差和集中度。
+
+\paragraph{交易费用。}
+买入费率 $c_b=0.00011$ 包括佣金和过户费，卖出费率 $c_s=0.00061$ 另含印花税。费率作用于持仓变动额。例如卖出占总资产 10\% 的仓位，预计卖出费用占总资产 $0.1\times0.00061$。费用出现在目标函数中以衡量交易的净收益，也进入预算约束以预留支付费用的现金。
+
+\paragraph{协方差风险。}
+$w^\top\Sigma w$ 衡量参与优化仓位的日收益方差。$\Sigma$ 使用此前 120 个交易日的样本收益估计，同时计入单股方差和股票间的协方差；当前参数为 $\lambda_r=3$。固定仓位参与资金和行业占用，其与可调仓位的协方差未纳入此项。
+
+\paragraph{个股与行业集中度。}
+个股项取 $\lambda_w=0.01$。一只股票的权重越高，再增持单位权重产生的边际惩罚 $2\lambda_w w_i$ 越大。行业项取 $K=0.25$、$\lambda_g=0.2$；总行业权重在阈值以内时该项为零，超过阈值后只对超出部分平方计罚。例如行业总权重为 30\% 时，该行业的罚分为 $0.2(0.30-0.25)^2=0.0005$。因此模型允许行业超限，优化器会用额外预期收益与超限成本进行权衡。
+
+\paragraph{可交易边界与现金。}
+允许卖出时 $\ell_i=0$，禁止卖出时 $\ell_i=w_i^0$；允许买入时 $u_i=1$，禁止买入时 $u_i=w_i^0$。两端共同保证只做多并遵守开盘交易方向限制。含费预算扣除固定持仓的占用，剩余部分可以留作现金。
+
+\subsection{从连续权重到开盘成交}
+求解器 CLARABEL 给出连续目标权重 $w_i^*$。对可调整股票，以未复权开盘价 $P_i$ 将目标金额换算为整数股数 $n_i=\lfloor Aw_i^*/P_i\rfloor$，再按开盘复权比例换算为账户使用的合成数量，并按买卖权限限制实际数量。系统先处理强制退出，常规调仓再按先卖后买的顺序结算，以实际成交额计算费用。停牌股票按此前有效收盘价估值。股数取整和成交限制使调仓后的实际权重可能偏离优化解，后文绩效统计采用实际账户记录。
+
+\section{收益、回撤与交易成本}
+按每日调仓前总资产计算策略净值，以首日开盘点位归一化基准。表中波动率按样本日收益标准差乘 $\sqrt{252}$ 年化，夏普比率采用零无风险收益率，最大回撤为净值相对历史峰值的最大跌幅。
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+组合 & 累计收益（\%） & 年化波动（\%） & 夏普比率 & 最大回撤（\%）\\
+\midrule
+全因子等权 & 23.34 & 54.16 & 1.87 & $-19.21$\\
+逐步回归等权 & 34.59 & 45.03 & 2.95 & $-12.81$\\
+逐步回归优化 & 38.80 & 40.71 & 3.53 & $-8.39$\\
+沪深 300 & $-4.81$ & 22.14 & $-0.81$ & $-9.55$\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]\centering
+\includegraphics[width=0.94\linewidth]{nav_drawdown.png}
+\caption{三种策略与沪深 300 的累计净值（上）及相对历史峰值的回撤（下）}
+\end{figure}
+
+
+在等权规则下，更换预测信号后累计收益提高约 11.25 个百分点，最大回撤收窄约 6.41 个百分点。这一差异同时包含因子选择和系数平滑方式的变化。在逐步信号下，优化组合比等权组合多获得约 4.22 个百分点，最大回撤收窄约 4.42 个百分点。由于候选范围也随优化规则改变，无法将全部差异归因于权重优化。
+
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+组合 & 日均双边换手（\%） & 日均现金占比（\%） & 累计费用（元）\\
+\midrule
+全因子等权 & 106.17 & 0.17 & 28,356.06\\
+逐步回归等权 & 115.59 & 0.13 & 31,366.17\\
+逐步回归优化 & 115.38 & 0.13 & 31,753.65\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]\centering
+\includegraphics[width=0.94\linewidth]{turnover.png}
+\caption{三种策略的每日双边换手率，以当日买卖成交额之和除以调仓前总资产计算}
+\end{figure}
+
+换手使用买卖成交额之和除以调仓前总资产，现金占比取调仓后口径。三组平均现金占比都低于 0.2\%。优化组合的回撤改善与接近满仓的平均资金使用率同时出现。收益统计截止末日开盘调仓前，费用和换手覆盖末日成交；表列费用已在账户中按交易发生时扣除。
+
+\subsection{交易成本敏感度}
+以逐步优化组合为例，日均双边换手为 1.1538。假设每一元买入或卖出金额都额外产生 5 个基点的执行损耗，在成交量和权重固定的一阶近似下，日均资产收益减少 $1.1538\times0.0005=0.000577$，约 5.77 个基点。该估计假定单位成交成本固定。实际冲击成本还取决于订单规模与个股流动性。
+
+\section{结论}
+逐步回归优化组合在样本期内取得最高累计收益和最小回撤。与同信号等权组合相比，优化组合的年化波动较低，但两者的日均双边换手率均超过 100\%。候选范围和权重分配同时变化，且观测期仅覆盖 62 个交易日，因此收益差异应结合组合构建规则和样本区间解释。
+
+\clearpage
+\appendix
+\section{因子定义与计算窗口}
+下列公式给出标准化前的因子值，编号与研究面板一致。$i$ 为股票，$t$ 为交易日。$O,H,L,C,W$ 分别为后复权开盘价、最高价、最低价、收盘价和成交量加权均价；$V$ 为成交量，$A$ 为成交额（千元），$R$ 或 $r$ 为收盘至收盘的日收益率。$\Delta C_t=C_t-C_{t-1}$。$\operatorname{Rank}_t$ 表示当日截面百分位排名，$\operatorname{TSRank}$ 表示当前观测在个股滚动窗口内的百分位排名，$\operatorname{Corr}$ 表示窗口内两序列的相关系数。窗口和半衰期均以交易日计；指数加权公式中的 $H$ 表示半衰期，$k=0$ 对应最新观测：
+\[
+ w_k^{(H)}=\frac{2^{-k/H}}{\sum_{j=0}^{T-1}2^{-j/H}},\qquad k=0,\ldots,T-1 .
+\]
+各原始因子分别屏蔽当日 ST 和停牌股票，再按当日该因子的有效截面计算均值和样本标准差。正文模型使用的第 $j$ 个暴露为
+\[
+ X_{i,t,j}=\frac{F_{i,t,j}-\bar F_{t,j}}{s_{t,j}} .
+\]
+标准差为零或原始值缺失时，该暴露记为缺失。
+
+\subsection{规模与估值}
+
+\paragraph{因子 1　规模}MV 为总市值，单位为万元。
+
+\[
+F^{(1)}_{i,t}=\ln(\mathrm{MV}_{i,t})
+\]
+
+\paragraph{因子 2　价值}PB 为市净率，对数仅在其定义域内计算。
+
+\[
+F^{(2)}_{i,t}=\ln\left(1+\frac{1}{PB_{i,t}}\right).
+\]
+
+\paragraph{因子 3　销售收益率}采用正的滚动十二个月市销率。
+
+\[
+F^{(3)}_{i,t}=\ln\left(1+\frac{1}{PS_{TTM,i,t}}\right).
+\]
+
+\subsection{趋势与相对强弱}
+
+\paragraph{因子 4　动量}参数为 $T=60,H=20,T_0=10$。
+
+\[
+F^{(4)}_{i,t}=\sum_{k=0}^{T-1}w_k^{(H)}\ln(1+r_{i,t-T_0-k}).
+\]
+
+\paragraph{因子 5　累计涨跌幅}参数为 $T=5$。
+
+\[
+F^{(5)}_{i,t}=100\left(\frac{C_{i,t}}{C_{i,t-T}}-1\right)
+\]
+
+\paragraph{因子 6　收盘价乖离率}参数为 $T=5$。
+
+\[
+\overline C^{(T)}_{i,t}=\frac{1}{T}\sum_{k=0}^{T-1}C_{i,t-k}
+\]
+
+\[
+F^{(6)}_{i,t}=100\frac{C_{i,t}-\overline C^{(T)}_{i,t}}{\overline C^{(T)}_{i,t}}
+\]
+
+\paragraph{因子 7　上涨日占比}参数为 $T=10$。
+
+\[
+F^{(7)}_{i,t}
+=100 \cdot \frac{1}{T}\sum_{k=0}^{T-1}\mathbb{I}_{\{C_{i,t-k}>C_{i,t-k-1}\}}
+\]
+
+\paragraph{因子 8　上涨幅度占比}参数为 $T=10$。
+
+\[
+U_{i,t}^{(T)}=\sum_{k=0}^{T-1}\max(\Delta C_{i,t-k},0),\qquad
+D_{i,t}^{(T)}=\sum_{k=0}^{T-1}\max(-\Delta C_{i,t-k},0)
+\]
+
+\[
+F^{(8)}_{i,t}
+=100\frac{U_{i,t}^{(T)}}{U_{i,t}^{(T)}+D_{i,t}^{(T)}}
+\]
+
+\paragraph{因子 9　高点新近度}参数为 $T=10$。HIGHDAY 为最近一次窗口最高价距当日的交易日数。
+
+\[
+D_{i,t}=\operatorname{HIGHDAY}(H,T)_{i,t},\qquad
+F^{(9)}_{i,t}=100\frac{T-1-D_{i,t}}{T-1}
+\]
+
+\paragraph{因子 10　低点新近度}参数为 $T=10$。LOWDAY 为最近一次窗口最低价距当日的交易日数。
+
+\[
+D_{i,t}=\operatorname{LOWDAY}(L,T)_{i,t},\qquad
+F^{(10)}_{i,t}=100\frac{T-1-D_{i,t}}{T-1}
+\]
+
+\subsection{价格形态与成交均价偏离}
+
+\paragraph{因子 11　隔夜跳空幅度}
+
+\[
+F^{(11)}_{i,t}=100\left(\frac{O_{i,t}}{C_{i,t-1}}-1\right)
+\]
+
+\paragraph{因子 12　收盘位置变化}
+
+\[
+P_{i,t}=\frac{(C_{i,t}-L_{i,t})-(H_{i,t}-C_{i,t})}{H_{i,t}-L_{i,t}},\qquad
+F^{(12)}_{i,t}=P_{i,t}-P_{i,t-1}
+\]
+
+\paragraph{因子 13　区间收盘位置}参数为 $T=5$。
+
+\[
+H_{i,t}^{(T)}=\max_{0\le k\le T-1}H_{i,t-k},\qquad
+L_{i,t}^{(T)}=\min_{0\le k\le T-1}L_{i,t-k}
+\]
+
+\[
+F^{(13)}_{i,t}=100\frac{C_{i,t}- L_{i,t}^{(T)}}{H_{i,t}^{(T)}-L_{i,t}^{(T)}}
+\]
+
+\paragraph{因子 14　向上价格延伸占比}参数为 $T=5$。
+
+\[
+U_{i,t}=\max(0,H_{i,t}-C_{i,t-1}),\qquad
+D_{i,t}=\max(0,C_{i,t-1}-L_{i,t})
+\]
+
+\[
+F^{(14)}_{i,t}
+=100\frac{\sum_{k=0}^{T-1}U_{i,t-k}}{\sum_{k=0}^{T-1}(U_{i,t-k} + D_{i,t-k})}
+\]
+
+\paragraph{因子 15　日内实体相对振幅}
+
+\[
+F^{(15)}_{i,t}=\frac{C_{i,t}-O_{i,t}}{H_{i,t}-L_{i,t}}
+\]
+
+\paragraph{因子 16　收盘价相对 VWAP 偏离}参数为 $T=5$。
+
+\[
+F^{(16)}_{i,t}=\frac{1}{T}\sum_{k=0}^{T-1}\frac{|C_{i,t-k}-W_{i,t-k}|}{W_{i,t-k}}
+\]
+
+\paragraph{因子 17　开盘价相对近期 VWAP 偏离}参数为 $T=5$。
+
+\[
+\overline W_{i,t}^{(T)}=\frac{1}{T}\sum_{k=0}^{T-1}W_{i,t-k}
+\]
+
+\[
+F^{(17)}_{i,t}
+=100 \cdot \frac{O_{i,t}-\overline W_{i,t}^{(T)}}{\overline W_{i,t}^{(T)}}
+\]
+
+\subsection{波动与市场、行业敏感度}
+
+\paragraph{因子 18　收益率波动}参数为 $T=60,H=20$。
+
+\[
+\mu_{i,t}=\sum_{k=0}^{T-1}w_k^{(H)}r_{i,t-k},\qquad
+F^{(18)}_{i,t}=\sqrt{\sum_{k=0}^{T-1}w_k^{(H)}(r_{i,t-k}-\mu_{i,t})^2}.
+\]
+
+\paragraph{因子 19　平均相对真实波幅}参数为 $T=5$。
+
+\[
+\mathrm{TR}_{i,t}=\max\left(H_{i,t}-L_{i,t},\;|H_{i,t}-C_{i,t-1}|,\;|L_{i,t}-C_{i,t-1}|\right)
+\]
+
+\[
+F^{(19)}_{i,t}=\frac{1}{T}\sum_{k=0}^{T-1}\frac{\mathrm{TR}_{i,t-k}}{C_{i,t-k-1}}
+\]
+
+\paragraph{因子 20　波动收缩与价格走弱}参数为 $T_s=5,T_l=10$。$\sigma$ 为窗口内日收益率的标准差。
+
+\[
+F^{(20)}=100\operatorname{Rank}_t\!\left[(1-\operatorname{Rank}_t(\sigma_{T_s}(R)/\sigma_{T_l}(R)))+(1-\operatorname{Rank}_t(C_t/C_{t-1}-1))\right]
+\]
+
+\paragraph{因子 21　市场敏感度}参数为 $T=60,H=20$。上标 $I$ 表示沪深 300 指数。
+
+\[
+\overline r_{i,t}=\sum_{k=0}^{T-1}w_k^{(H)}r_{i,t-k},\qquad
+\overline r_t^I=\sum_{k=0}^{T-1}w_k^{(H)}r_{t-k}^I,
+\]
+
+\[
+F^{(21)}_{i,t}=\frac{\sum_{k=0}^{T-1}w_k^{(H)}(r_{i,t-k}-\overline r_{i,t})(r_{t-k}^I-\overline r_t^I)}{\sum_{k=0}^{T-1}w_k^{(H)}(r_{t-k}^I-\overline r_t^I)^2}.
+\]
+
+\paragraph{因子 22　市场下跌日的上涨比例}参数为 $T=60$。下标 $m$ 表示沪深 300 指数。
+
+\[
+M_t=\mathbb{I}_{\{C_{m,t}<O_{m,t}\}},\qquad
+U_{i,t}=\mathbb{I}_{\{C_{i,t}>O_{i,t}\}}
+\]
+
+\[
+F^{(22)}_{i,t}=\frac{\sum_{k=0}^{T-1}M_{t-k}U_{i,t-k}}{\sum_{k=0}^{T-1}M_{t-k}}
+\]
+
+\paragraph{因子 23　行业敏感度}参数为 $T=10,H=5$。行业收益为同行业非 ST、非停牌股票有效收益的等权均值，包含股票自身。行业归属变化后重新累计窗口。
+
+\[
+r_{g,t}=\frac{1}{N_{g,t}}\sum_{i\in g,t}r_{i,t},\quad
+\overline r_{i,t}=\sum_{k=0}^{T-1}w_k^{(H)}r_{i,t-k},\quad
+\overline r_{g,t}=\sum_{k=0}^{T-1}w_k^{(H)}r_{g,t-k},
+\]
+
+\[
+F^{(23)}_{i,t}=\frac{\sum_{k=0}^{T-1}w_k^{(H)}(r_{i,t-k}-\overline r_{i,t})(r_{g,t-k}-\overline r_{g,t})}{\sum_{k=0}^{T-1}w_k^{(H)}(r_{g,t-k}-\overline r_{g,t})^2}.
+\]
+
+\subsection{流动性与量价联动}
+
+\paragraph{因子 24　流动性}参数为 $T=60$。TO 为日换手率。
+
+\[
+F^{(24)}_{i,t}=\ln\left(\sum_{k=0}^{T-1}\mathrm{TO}_{i,t-k}\right).
+\]
+
+\paragraph{因子 25　成交额变化率}参数为 $T=5$。
+
+\[
+F^{(25)}_{i,t}=100\left(\frac{A_{i,t}}{A_{i,t-T}}-1\right)
+\]
+
+\paragraph{因子 26　Amihud 非流动性}参数为 $T=10$。
+
+\[
+A^{\text{元}}_{i,t}=1000A_{i,t},\qquad
+F^{(26)}_{i,t}=\frac{1}{T}\sum_{k=0}^{T-1}\frac{|R_{i,t-k}|}{A^{\text{元}}_{i,t-k}}
+\]
+
+\paragraph{因子 27　成交活跃度与价格走弱}参数为 $T_A=10,T_C=5$。
+
+\[
+Q_{i,t}=\frac{A_{i,t}}{\dfrac{1}{T_A}\sum\limits_{k=0}^{T_A-1}A_{i,t-k}},\qquad
+D_{i,t}=C_{i,t-T_C}-C_{i,t}
+\]
+
+\[
+F^{(27)}_{i,t}=\operatorname{TSRank}(Q_i,T_A)_t\times\operatorname{TSRank}(D_i,T_C)_t
+\]
+
+\paragraph{因子 28　上涨日成交量占比}参数为 $T=10$。
+
+\[
+U_{i,t}=\mathbb{I}_{\{C_{i,t}>C_{i,t-1}\}},\qquad F^{(28)}_{i,t}
+=100\frac{\sum_{k=0}^{T-1}V_{i,t-k}U_{i,t-k}}
+{\sum_{k=0}^{T-1}V_{i,t-k}}
+\]
+
+\paragraph{因子 29　成交量加权收盘位置}参数为 $T=10$。
+
+\[
+P_{i,t}=\frac{(C_{i,t}-L_{i,t})-(H_{i,t}-C_{i,t})}{H_{i,t}-L_{i,t}}
+\]
+
+\[
+F^{(29)}_{i,t}=\frac{\sum_{k=0}^{T-1}V_{i,t-k}P_{i,t-k}}{\sum_{k=0}^{T-1}V_{i,t-k}}
+\]
+
+\paragraph{因子 30　量增与日内收益排名相关性}参数为 $T=10$。
+
+\[
+G_{i,t}=\frac{V_{i,t}-V_{i,t-1}}{V_{i,t-1}},\qquad
+B_{i,t}=\frac{C_{i,t}-O_{i,t}}{O_{i,t}}
+\]
+
+\[
+F^{(30)}_{i,t}
+=\operatorname{Corr}\left(
+\operatorname{Rank}_t(G_{i,t}),
+\operatorname{Rank}_t(B_{i,t})
+, T\right)
+\]
+
+\paragraph{因子 31　成交量与最高价历史位置反向联动}参数为 $T_1=10,T_2=10,T_3=5$。
+
+\[
+Q_{i,t}^{V}=\operatorname{TSRank}(V_{i,t},T_1),\qquad
+Q_{i,t}^{H}=\operatorname{TSRank}(H_{i,t},T_1)
+\]
+
+\[
+\rho_{i,t}=\operatorname{Corr}(Q^V_{i,t},Q^H_{i,t}, T_2)_{i,t},\qquad
+F^{(31)}_{i,t}
+=-\max_{0\le k<T_3}\rho_{i,t-k}
+\]
+
+\paragraph{因子 32　成交量与收盘位置相关性}参数为 $T=5$。
+
+\[
+P_{i,t}=\frac{(C_{i,t}-L_{i,t})-(H_{i,t}-C_{i,t})}{H_{i,t}-L_{i,t}},\qquad F^{(32)}_{i,t}
+=\operatorname{Corr}(P_{i,t},V_{i,t},T)
+\]
+
+\clearpage
+\section*{免责声明}
+\addcontentsline{toc}{section}{免责声明}
+
+本报告仅供研究与学术交流之用，不构成任何形式的投资建议、投资要约或要约邀请，亦不构成对任何证券、基金或其他金融产品的推荐。报告中的观点、模型、参数与回测结果仅反映作者在撰写时点的判断，可能随市场环境变化而调整，且不另行通知。
+
+报告使用的历史数据来自 Tushare 等公开数据源，作者已尽合理努力保证数据与计算的准确性，但不对数据的完整性、准确性或及时性作出保证。回测结果基于特定样本区间、交易成本假设、成交假设与组合约束，存在幸存者偏差、前视偏差、模型过拟合及执行摩擦等局限。历史回测表现不代表未来实际收益，实际交易结果可能因流动性、冲击成本、涨跌停、停牌及市场制度变化而与回测存在重大差异。
+
+读者应独立判断并自行承担投资决策风险。作者及其关联方不对任何因使用或依赖本报告内容而导致的直接或间接损失承担责任。本报告版权归作者所有，未经书面许可不得转载、摘编或用于商业用途。
+
+\vspace{1em}
+\noindent 联系方式：\texttt{yang.stats@outlook.com}
+
+\end{document}

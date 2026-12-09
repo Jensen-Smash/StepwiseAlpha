@@ -1,5 +1,5 @@
 """按日开盘回测逐步回归优化组合，保存账户、持仓和成交记录。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cvxpy as cp
@@ -11,7 +11,7 @@ PANEL = PROJECT_ROOT / 'data/processed/panel.parquet'
 RESULTS = Path(__file__).resolve().parent
 
 RETURN_OPEN_PRE_ALL = PROJECT_ROOT / 'return_pre/all_factor/return_open_pre_all.parquet'
-RETURN_OPEN_PRE_STEPWISE = PROJECT_ROOT / 'return_pre/stepwise_factor/return_open_pre_stepwise.parquet'
+RETURN_OPEN_PRE_STEPWISE = PROJECT_ROOT / 'return_pre/return_open_pre_stepwise.parquet'
 
 BACKTEST_START = pd.Timestamp('20260501')
 BACKTEST_END = pd.Timestamp('20261130')
@@ -26,6 +26,9 @@ COMMISSION_RATE = 0.0001       # 佣金
 
 BUY_RATE  = COMMISSION_RATE + TRANSFER_FEE                # 佣金 + 过户费
 SELL_RATE = COMMISSION_RATE + TRANSFER_FEE + STAMP_TAX    # 佣金 + 过户费 + 印花税
+BUY_SLIPPAGE_RATE = 0.0005                               # 买入滑点 5 bp
+SELL_SLIPPAGE_RATE = 0.0005                             # 卖出滑点 5 bp
+SLIPPAGE_RATES = (BUY_SLIPPAGE_RATE, SELL_SLIPPAGE_RATE)
 
 # 风险窗口与惩罚强度
 RISK_WINDOW = 120
@@ -34,47 +37,6 @@ WEIGHT_L2_LAMBDA = 0.01  # 权重平方和惩罚
 INDUSTRY_WEIGHT_CAP = 0.25
 INDUSTRY_PENALTY_LAMBDA = 0.2  # 行业超限部分的平方惩罚
 RISK_LAMBDA = 3
-UNKNOWN_INDUSTRY = 'Unknown'
-
-
-POSITION_COLS = [
-    'trade_date',           # 持仓快照日期
-    'ts_code',              # 股票代码
-    'quantity_hfq',         # 调仓后持仓的后复权合成数量
-    'open_hfq',             # 当日后复权开盘价，停牌时为空
-    'open_trade_status',    # 开盘状态（suspended、limit_up、limit_down、normal）
-    'forced_exit_blocked',  # 当日强制卖出是否受阻
-    'last_valid_price',     # 后复权估值价，非停牌用当日开盘价，停牌用此前最后有效收盘价
-    'last_price_date',      # 估值价格对应的交易日
-    'l1_code',              # 当日申万一级行业代码
-]
-
-ACCOUNT_COLS = [
-    'trade_date',               # 账户记录日期
-    'buy_amount',               # 当日买入成交额，不含费用（元）
-    'sell_amount',              # 当日卖出成交额，不含费用（元）
-    'buy_fee',                  # 当日买入费用（元）
-    'sell_fee',                 # 当日卖出费用（元）
-    'cash_before',              # 当日交易前可用现金（元）
-    'cash_after',               # 当日交易扣费后可用现金（元）
-    'nonsuspend_value_before',  # 开盘估值后、交易前的非停牌持仓市值（元）
-    'nonsuspend_value_after',   # 交易后非停牌持仓市值，按开盘价估值（元）
-    'suspend_value',            # 开盘估值后的停牌持仓市值，交易前后共用（元）
-    'capital_before',           # 开盘估值后、交易前的总资产（元）
-    'capital_after',            # 交易扣费后总资产（元）
-    'turnover_rate',            # 双边换手率，买卖成交额之和除以调仓前总资产
-]
-
-TRADE_COLS = [
-    'trade_date',    # 成交日期
-    'ts_code',       # 股票代码
-    'side',          # 成交方向（buy 买入，sell 卖出）
-    'quantity_hfq',  # 成交的后复权合成数量（正值）
-    'price_hfq',     # 后复权开盘成交价
-    'amount',        # 本笔成交额，不含费用（元）
-    'fee',           # 本笔成交费用（元）
-    'reason',        # 成交原因（常规调仓或强制退出）
-]
 
 
 @dataclass
@@ -84,6 +46,10 @@ class MarketData:
     market_quotes: pd.DataFrame
     risk_returns: pd.DataFrame
     risk_history_complete: pd.DataFrame
+
+
+def complete_risk_history(risk_returns, risk_window):
+    return np.isfinite(risk_returns).rolling(risk_window).sum().eq(risk_window).shift(1, fill_value=False)
 
 
 def load_market_data():
@@ -120,9 +86,7 @@ def load_market_data():
         lambda s: s.ffill().shift(1)
     )
     risk_returns = panel.pivot(index='trade_date', columns='ts_code', values='return_open').sort_index()
-    risk_history_complete = (
-        np.isfinite(risk_returns).rolling(RISK_WINDOW).sum().eq(RISK_WINDOW).shift(1, fill_value=False)
-    )
+    risk_history_complete = complete_risk_history(risk_returns, RISK_WINDOW)
     market_quotes = panel.set_index(keys).sort_index()
     return MarketData(backtest_dates, previous_trade_date, market_quotes, risk_returns, risk_history_complete)
 
@@ -161,10 +125,20 @@ def make_position(date, quantities, quotes):
     ]].copy()
     snapshot['quantity_hfq'] = quantities
     snapshot['trade_date'] = date
-    return snapshot.rename_axis('ts_code').reset_index()[POSITION_COLS]
+    return snapshot.rename_axis('ts_code').reset_index()[[
+        'trade_date',           # 持仓快照日期
+        'ts_code',              # 股票代码
+        'quantity_hfq',         # 调仓后持仓的后复权合成数量
+        'open_hfq',             # 当日后复权开盘价，停牌时为空
+        'open_trade_status',    # 开盘状态（suspended、limit_up、limit_down、normal）
+        'forced_exit_blocked',  # 当日强制卖出是否受阻
+        'last_valid_price',     # 后复权估值价，非停牌用当日开盘价，停牌用此前最后有效收盘价
+        'last_price_date',      # 估值价格对应的交易日
+        'l1_code',              # 当日申万一级行业代码
+    ]]
 
 
-def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=None):
+def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=None, *, slippage_rates=SLIPPAGE_RATES):
     """Convert target quantities to actual trades, ordered sales before buys."""
     changes = target_quantities - held_quantities.reindex(target_quantities.index, fill_value=0)
     changes = changes.loc[changes.ne(0)]
@@ -176,6 +150,8 @@ def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=No
     plan['price_hfq'] = quotes['open_hfq'].reindex(plan.index)
     plan['amount'] = plan['quantity_hfq'] * plan['price_hfq']
     plan['fee'] = plan['amount'] * np.where(is_buy, BUY_RATE, SELL_RATE)
+    buy_slippage_rate, sell_slippage_rate = slippage_rates
+    plan['slippage_cost'] = plan['amount'] * np.where(is_buy, buy_slippage_rate, sell_slippage_rate)
     if reasons is None:
         plan['reason'] = pd.Series('rebalance', index=plan.index, dtype='object')
     else:
@@ -185,12 +161,22 @@ def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=No
         .assign(_is_buy=lambda d: d['side'].eq('buy'))
         .sort_values(['_is_buy', 'amount', 'ts_code'], ascending=[True, False, True])
         .drop(columns='_is_buy').reset_index(drop=True)
-    )[TRADE_COLS]
+    )[[
+        'trade_date',    # 成交日期
+        'ts_code',       # 股票代码
+        'side',          # 成交方向（buy 买入，sell 卖出）
+        'quantity_hfq',  # 成交的后复权合成数量（正值）
+        'price_hfq',     # 后复权开盘成交价
+        'amount',        # 本笔成交额，不含费用（元）
+        'fee',           # 本笔成交费用（元）
+        'slippage_cost', # 按开盘参考成交额计算的滑点成本（元）
+        'reason',        # 成交原因（常规调仓或强制退出）
+    ]]
 
 
 def execute_forced_exits(date, position, quotes, predictions,
-                         cash):
-    """Sell mandatory exits and pay their fees before rebalancing."""
+                         cash, *, slippage_rates=SLIPPAGE_RATES):
+    """Settle mandatory sales, including fees and slippage, before rebalancing."""
     held_quantities = position.set_index('ts_code')['quantity_hfq']
     held_quotes = quotes.reindex(held_quantities.index)
     reasons = pd.Series(index=held_quantities.index, dtype='object')
@@ -203,19 +189,20 @@ def execute_forced_exits(date, position, quotes, predictions,
     quotes.loc[held_quantities.index[blocked], 'forced_exit_blocked'] = True
     target_quantities = held_quantities.copy()
     target_quantities.loc[can_exit] = 0.0
-    plan = make_trade_plan(date, held_quantities, target_quantities, quotes, reasons)
-    cash += (plan['amount'] - plan['fee']).sum()
+    plan = make_trade_plan(date, held_quantities, target_quantities, quotes, reasons, slippage_rates=slippage_rates)
+    cash += (plan['amount'] - plan['fee'] - plan['slippage_cost']).sum()
     remaining = position.loc[~position['ts_code'].isin(held_quantities.index[can_exit])].copy()
     return remaining, cash, plan
 
 
 def execute_trade_plan(date, target_quantities, plan, quotes, cash):
-    """Execute ordinary sales and then buys, both with their actual fees."""
+    """Execute ordinary sales and then buys, including fees and slippage."""
     buys = plan['side'].eq('buy')
-    cash_after_sales = cash + (plan.loc[~buys, 'amount'] - plan.loc[~buys, 'fee']).sum()
-    new_cash = cash_after_sales - (plan.loc[buys, 'amount'] + plan.loc[buys, 'fee']).sum()
+    costs = plan['fee'] + plan['slippage_cost']
+    cash_after_sales = cash + (plan.loc[~buys, 'amount'] - costs.loc[~buys]).sum()
+    new_cash = cash_after_sales - (plan.loc[buys, 'amount'] + costs.loc[buys]).sum()
     if new_cash < -1e-6:
-        raise RuntimeError(f'{date.date()}: 含买卖费用的交易计划资金不足，缺口 {-new_cash:.6f} 元')
+        raise RuntimeError(f'{date.date()}: 计入费用和滑点后资金不足，缺口 {-new_cash:.6f} 元')
     new_cash = max(new_cash, 0.0)  # Only removes floating-point roundoff.
     return make_position(date, target_quantities, quotes), new_cash
 
@@ -237,17 +224,19 @@ def record_account(date, position, cash, daily_trades, account_before):
     sell_amount = daily_trades.loc[~buys, 'amount'].sum()
     buy_fee = daily_trades.loc[buys, 'fee'].sum()
     sell_fee = daily_trades.loc[~buys, 'fee'].sum()
+    slippage_cost = daily_trades['slippage_cost'].sum()
     values = position['quantity_hfq'] * position['last_valid_price']
     suspended = position['open_trade_status'].eq('suspended')
     nonsuspend_value_after = values.loc[~suspended].sum()
     suspend_value = values.loc[suspended].sum()
     capital_before = account_before['capital_before']
     capital_after = cash + nonsuspend_value_after + suspend_value
-    if not np.isclose(capital_after, capital_before - buy_fee - sell_fee, rtol=1e-10, atol=1e-6):
-        raise RuntimeError(f'{date.date()}: 调仓后总资产不等于调仓前总资产减实际费用')
+    if not np.isclose(capital_after, capital_before - buy_fee - sell_fee - slippage_cost, rtol=1e-10, atol=1e-6):
+        raise RuntimeError(f'{date.date()}: 调仓后总资产不等于调仓前总资产减费用和滑点成本')
     return {
         'trade_date': date, 'buy_amount': buy_amount, 'sell_amount': sell_amount,
         'buy_fee': buy_fee, 'sell_fee': sell_fee,
+        'slippage_cost': slippage_cost,
         **account_before,
         'cash_after': cash,
         'nonsuspend_value_after': nonsuspend_value_after,
@@ -256,14 +245,15 @@ def record_account(date, position, cash, daily_trades, account_before):
     }
 
 
-def build_candidates(quotes, predictions, position, has_risk_history, risk_window):
+def build_candidates(quotes, predictions, position, has_risk_history, risk_window, *,
+                     min_predicted_return=MIN_PREDICTED_RETURN):
     """Include all eligible stocks and all adjustable existing holdings."""
     has_risk_history = has_risk_history.reindex(quotes.index, fill_value=False)
     held_codes = position['ts_code']
     held_limit_up = quotes['open_trade_status'].eq('limit_up') & quotes.index.isin(held_codes)
     eligible = (
         (quotes['can_buy'] | held_limit_up) & quotes['ST'].eq(False)
-        & predictions.ge(MIN_PREDICTED_RETURN) & has_risk_history
+        & predictions.ge(min_predicted_return) & has_risk_history
     )
     eligible_codes = predictions.loc[eligible].index
     missing_history = ~has_risk_history.reindex(held_codes)
@@ -274,23 +264,30 @@ def build_candidates(quotes, predictions, position, has_risk_history, risk_windo
 
 
 def optimize_weights(predictions, old_weights, covariance, industry_matrix,
-                     fixed_industry_weights, tradable_fraction, lower_weights, upper_weights, *, buy_rate, sell_rate):
+                     fixed_industry_weights, tradable_fraction, lower_weights, upper_weights, *,
+                     buy_rate, sell_rate, slippage_rates=SLIPPAGE_RATES,
+                     risk_lambda=RISK_LAMBDA, weight_l2_lambda=WEIGHT_L2_LAMBDA,
+                     industry_weight_cap=INDUSTRY_WEIGHT_CAP, industry_penalty_lambda=INDUSTRY_PENALTY_LAMBDA):
     """Optimize remaining holdings after mandatory sales have been settled."""
-    if WEIGHT_L2_LAMBDA < 0 or INDUSTRY_PENALTY_LAMBDA < 0:
+    if min(risk_lambda, weight_l2_lambda, industry_penalty_lambda) < 0:
         raise ValueError("权重惩罚系数必须非负")
     weights = cp.Variable(len(predictions))
     weight_change = weights - old_weights
-    fee_fraction = (buy_rate * cp.sum(cp.pos(weight_change))
-            + sell_rate * cp.sum(cp.pos(-weight_change)))
+    buy_turnover = cp.sum(cp.pos(weight_change))
+    sell_turnover = cp.sum(cp.pos(-weight_change))
+    fee_fraction = buy_rate * buy_turnover + sell_rate * sell_turnover
+    buy_slippage_rate, sell_slippage_rate = slippage_rates
+    slippage_fraction = buy_slippage_rate * buy_turnover + sell_slippage_rate * sell_turnover
+    execution_cost = fee_fraction + slippage_fraction
     portfolio_variance = cp.quad_form(weights, cp.psd_wrap(covariance))
-    weight_penalty = WEIGHT_L2_LAMBDA * cp.sum_squares(weights)
+    weight_penalty = weight_l2_lambda * cp.sum_squares(weights)
     industry_weights = fixed_industry_weights + industry_matrix @ weights
-    industry_excess = cp.pos(industry_weights - INDUSTRY_WEIGHT_CAP)
-    industry_penalty = INDUSTRY_PENALTY_LAMBDA * cp.sum_squares(industry_excess)
+    industry_excess = cp.pos(industry_weights - industry_weight_cap)
+    industry_penalty = industry_penalty_lambda * cp.sum_squares(industry_excess)
     problem = cp.Problem(
-        cp.Maximize(predictions @ weights - fee_fraction - RISK_LAMBDA * portfolio_variance - weight_penalty - industry_penalty),
+        cp.Maximize(predictions @ weights - execution_cost - risk_lambda * portfolio_variance - weight_penalty - industry_penalty),
         [weights >= lower_weights, weights <= upper_weights,
-         cp.sum(weights) + fee_fraction <= tradable_fraction],
+         cp.sum(weights) + execution_cost <= tradable_fraction],
     )
     problem.solve(solver=cp.CLARABEL, tol_gap_abs=1e-9, tol_gap_rel=1e-9,
                   tol_feas=1e-10, max_iter=500)
@@ -299,20 +296,28 @@ def optimize_weights(predictions, old_weights, covariance, industry_matrix,
     return np.maximum(weights.value, 0.0)
 
 
-def optimized_targets(date, position, quotes, predictions, capital_available, *, market, risk_window, buy_rate, sell_rate):
-    """Optimize only the remaining account, using capital after forced-exit fees."""
+def optimized_targets(date, position, quotes, predictions, capital_available, *,
+                      market, risk_window, buy_rate, sell_rate, slippage_rates=SLIPPAGE_RATES,
+                      min_predicted_return=MIN_PREDICTED_RETURN, risk_lambda=RISK_LAMBDA,
+                      weight_l2_lambda=WEIGHT_L2_LAMBDA, industry_weight_cap=INDUSTRY_WEIGHT_CAP,
+                      industry_penalty_lambda=INDUSTRY_PENALTY_LAMBDA):
+    """Optimize only the remaining account, using capital after forced exits."""
     held_quantities = position.set_index('ts_code')['quantity_hfq']
     target_quantities = held_quantities.copy()
     is_fixed = (
         position['open_trade_status'].eq('suspended')
         | position['ts_code'].isin(quotes.index[quotes['forced_exit_blocked']])
     )
-    candidate_codes = build_candidates(quotes, predictions, position.loc[~is_fixed], market.risk_history_complete.loc[date], risk_window)
+    candidate_codes = build_candidates(
+        quotes, predictions, position.loc[~is_fixed], market.risk_history_complete.loc[date], risk_window,
+        min_predicted_return=min_predicted_return,
+    )
     if not candidate_codes.empty and capital_available > 0:
+        unknown_industry = 'Unknown'
         fixed_positions = position.loc[is_fixed]
         fixed_values = fixed_positions['quantity_hfq'] * fixed_positions['last_valid_price']
-        fixed_by_industry = fixed_values.groupby(fixed_positions['l1_code'].fillna(UNKNOWN_INDUSTRY)).sum()
-        industries = quotes.loc[candidate_codes, 'l1_code'].fillna(UNKNOWN_INDUSTRY)
+        fixed_by_industry = fixed_values.groupby(fixed_positions['l1_code'].fillna(unknown_industry)).sum()
+        industries = quotes.loc[candidate_codes, 'l1_code'].fillna(unknown_industry)
         industry_membership = pd.get_dummies(industries, dtype=float).T
         industry_matrix = industry_membership.to_numpy()
         history_end = market.risk_returns.index.get_loc(date)
@@ -332,6 +337,8 @@ def optimized_targets(date, position, quotes, predictions, capital_available, *,
             covariance, industry_matrix, fixed_industry_weights.to_numpy(),
             (capital_available - fixed_values.sum()) / capital_available,
             lower_weights, upper_weights, buy_rate=buy_rate, sell_rate=sell_rate,
+            slippage_rates=slippage_rates, risk_lambda=risk_lambda, weight_l2_lambda=weight_l2_lambda,
+            industry_weight_cap=industry_weight_cap, industry_penalty_lambda=industry_penalty_lambda,
         )
         target_quantities = target_quantities.reindex(target_quantities.index.union(candidate_codes), fill_value=0)
         target_amount = weights * capital_available
@@ -346,9 +353,18 @@ def optimized_targets(date, position, quotes, predictions, capital_available, *,
     return target_quantities
 
 
-def run_optimized_backtest(return_open_pre, market):
-    if market.risk_returns.index.get_loc(market.backtest_dates[0]) < RISK_WINDOW:
+def run_optimized_backtest(
+    return_open_pre, market, *, slippage_rates=SLIPPAGE_RATES, risk_window=RISK_WINDOW,
+    min_predicted_return=MIN_PREDICTED_RETURN, risk_lambda=RISK_LAMBDA,
+    weight_l2_lambda=WEIGHT_L2_LAMBDA, industry_weight_cap=INDUSTRY_WEIGHT_CAP,
+    industry_penalty_lambda=INDUSTRY_PENALTY_LAMBDA,
+):
+    if risk_window < 2:
+        raise ValueError('风险窗口至少需要两个交易日')
+    if market.risk_returns.index.get_loc(market.backtest_dates[0]) < risk_window:
         raise ValueError('回测开始前不足风险估计所需的交易日历史')
+    if risk_window != RISK_WINDOW:
+        market = replace(market, risk_history_complete=complete_risk_history(market.risk_returns, risk_window))
 
     forecasts = (
         return_open_pre.set_index(['trade_date', 'ts_code'])['return_open_pre']
@@ -359,7 +375,7 @@ def run_optimized_backtest(return_open_pre, market):
         raise ValueError('预测存在重复的 trade_date、ts_code')
     signal_dates = forecasts.index.levels[0]
     cash = INITIAL_CAPITAL
-    position = pd.DataFrame(columns=POSITION_COLS)
+    position = pd.DataFrame(columns=['ts_code', 'quantity_hfq'])
     account_rows, position_history, trade_history = [], [], []
 
     for date in market.backtest_dates:
@@ -373,17 +389,20 @@ def run_optimized_backtest(return_open_pre, market):
         if not predictions.notna().any():
             raise ValueError(f'{date.date()}: 前一交易日预测全部无效')
         position, cash, forced_trades = execute_forced_exits(
-            date, position, quotes, predictions, cash,
+            date, position, quotes, predictions, cash, slippage_rates=slippage_rates,
         )
         capital_available = cash + (
             position['quantity_hfq'] * position['last_valid_price']
         ).sum()
         target_quantities = optimized_targets(
             date, position, quotes, predictions, capital_available,
-            market=market, risk_window=RISK_WINDOW, buy_rate=BUY_RATE, sell_rate=SELL_RATE,
+            market=market, risk_window=risk_window, buy_rate=BUY_RATE, sell_rate=SELL_RATE,
+            slippage_rates=slippage_rates, min_predicted_return=min_predicted_return,
+            risk_lambda=risk_lambda, weight_l2_lambda=weight_l2_lambda,
+            industry_weight_cap=industry_weight_cap, industry_penalty_lambda=industry_penalty_lambda,
         )
         held_quantities = position.set_index("ts_code")["quantity_hfq"]
-        rebalance_trades = make_trade_plan(date, held_quantities, target_quantities, quotes)
+        rebalance_trades = make_trade_plan(date, held_quantities, target_quantities, quotes, slippage_rates=slippage_rates)
         target_quantities = target_quantities.loc[target_quantities.gt(0)]
         position, cash = execute_trade_plan(
             date, target_quantities, rebalance_trades, quotes, cash,
@@ -394,8 +413,24 @@ def run_optimized_backtest(return_open_pre, market):
         trade_history.append(daily_trades)
         print(f'{date:%Y-%m-%d} 优化策略调仓完成', flush=True)
 
+    account_columns = [
+        'trade_date',               # 账户记录日期
+        'buy_amount',               # 当日买入成交额，不含费用（元）
+        'sell_amount',              # 当日卖出成交额，不含费用（元）
+        'buy_fee',                  # 当日买入费用（元）
+        'sell_fee',                 # 当日卖出费用（元）
+        'slippage_cost',            # 当日买卖滑点成本（元）
+        'cash_before',              # 当日交易前可用现金（元）
+        'cash_after',               # 当日交易扣费后可用现金（元）
+        'nonsuspend_value_before',  # 开盘估值后、交易前的非停牌持仓市值（元）
+        'nonsuspend_value_after',   # 交易后非停牌持仓市值，按开盘价估值（元）
+        'suspend_value',            # 开盘估值后的停牌持仓市值，交易前后共用（元）
+        'capital_before',           # 开盘估值后、交易前的总资产（元）
+        'capital_after',            # 交易扣费后总资产（元）
+        'turnover_rate',            # 双边换手率，买卖成交额之和除以调仓前总资产
+    ]
     return {
-        'account_record': pd.DataFrame(account_rows, columns=ACCOUNT_COLS),
+        'account_record': pd.DataFrame(account_rows, columns=account_columns),
         'position_record': pd.concat(position_history, ignore_index=True),
         'trade_record': pd.concat(trade_history, ignore_index=True),
     }

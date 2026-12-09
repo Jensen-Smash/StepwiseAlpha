@@ -94,7 +94,7 @@ def format_summary(summary):
     return formatted.to_string()
 
 
-def plot_backtest(nav, drawdown, turnover, benchmark_name):
+def plot_backtest(nav, drawdown, turnover, benchmark_name, *, output_dir=PLOT_DIR, show=True):
     trading_dates = nav.index.union(drawdown.index).union(turnover.index).sort_values()
     date_ticks = np.arange(len(trading_dates))
     date_labels = trading_dates.astype(str)
@@ -118,7 +118,7 @@ def plot_backtest(nav, drawdown, turnover, benchmark_name):
                 linestyle='--' if name == benchmark_name else '-', linewidth=1.2,
             )
         ax.grid(alpha=0.2)
-        ax.margins(x=0.02)
+        ax.margins(x=0.01)
 
     fig, (upper, lower) = plt.subplots(2, 1, sharex=True, figsize=(figure_width, 6), layout='constrained')
     draw_lines(upper, nav)
@@ -129,8 +129,9 @@ def plot_backtest(nav, drawdown, turnover, benchmark_name):
     lower.set(xlabel='交易日期', ylabel='回撤')
     lower.set_xticks(date_ticks, date_labels, rotation=90, fontsize=8)
     lower.yaxis.set_major_formatter(PercentFormatter(1))
-    fig.savefig(PLOT_DIR / 'nav_drawdown.png', dpi=200)
-    plt.show()
+    fig.savefig(output_dir / 'nav_drawdown.png', dpi=200)
+    if show:
+        plt.show()
     plt.close(fig)
 
     fig, ax = plt.subplots(figsize=(figure_width, 3.8), layout='constrained')
@@ -139,8 +140,9 @@ def plot_backtest(nav, drawdown, turnover, benchmark_name):
     ax.set_xticks(date_ticks, date_labels, rotation=90, fontsize=8)
     ax.yaxis.set_major_formatter(PercentFormatter(1))
     ax.legend(frameon=False, ncol=3)
-    fig.savefig(PLOT_DIR / 'turnover.png', dpi=200)
-    plt.show()
+    fig.savefig(output_dir / 'turnover.png', dpi=200)
+    if show:
+        plt.show()
     plt.close(fig)
 
 

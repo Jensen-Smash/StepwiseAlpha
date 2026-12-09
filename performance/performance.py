@@ -7,13 +7,11 @@ from matplotlib.ticker import PercentFormatter
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-RESULTS = PROJECT_ROOT / 'backtest'
+ACCOUNT_RECORD = PROJECT_ROOT / 'backtest/account_record.parquet'
 PLOT_DIR = Path(__file__).resolve().parent
 INDEX = PROJECT_ROOT / 'data/processed/index.parquet'
 
-STRATEGIES = {
-    'stepwise_optimized': '全因子策略',
-}
+STRATEGY_NAME = '逐步回归策略'
 BENCHMARK_NAME = '沪深 300 指数'
 
 
@@ -148,10 +146,7 @@ def plot_backtest(nav, drawdown, turnover, benchmark_name):
 
 def main():
     benchmark_open = pd.read_parquet(INDEX, columns=['trade_date', 'open']).set_index('trade_date')['open']
-    strategies = {
-        name: pd.read_parquet(RESULTS / strategy_id / 'account_record.parquet')
-        for strategy_id, name in STRATEGIES.items()
-    }
+    strategies = {STRATEGY_NAME: pd.read_parquet(ACCOUNT_RECORD)}
     accounts, nav, returns, drawdown, turnover = prepare_performance_inputs(
         strategies, benchmark_open
     )

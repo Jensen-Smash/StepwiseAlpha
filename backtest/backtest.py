@@ -1,4 +1,4 @@
-"""按日开盘回测两套预测信号的优化组合，保存账户、持仓和成交记录。"""
+"""按日开盘回测逐步回归优化组合，保存账户、持仓和成交记录。"""
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,7 +8,7 @@ import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PANEL = PROJECT_ROOT / 'data/processed/panel.parquet'
-RESULTS = PROJECT_ROOT / 'backtest'
+RESULTS = Path(__file__).resolve().parent
 
 RETURN_OPEN_PRE_ALL = PROJECT_ROOT / 'return_pre/all_factor/return_open_pre_all.parquet'
 RETURN_OPEN_PRE_STEPWISE = PROJECT_ROOT / 'return_pre/stepwise_factor/return_open_pre_stepwise.parquet'
@@ -403,18 +403,11 @@ def run_optimized_backtest(return_open_pre, market):
 
 def main():
     market = load_market_data()
-    return_open_pre_all = pd.read_parquet(RETURN_OPEN_PRE_ALL)
     return_open_pre_stepwise = pd.read_parquet(RETURN_OPEN_PRE_STEPWISE)
+    result = run_optimized_backtest(return_open_pre_stepwise, market)
 
-    strategy_results = {
-        'stepwise_optimized': run_optimized_backtest(return_open_pre_stepwise, market),
-    }
-
-    for strategy_id, result in strategy_results.items():
-        output_dir = RESULTS / strategy_id
-        output_dir.mkdir(parents=True, exist_ok=True)
-        for table_name, table in result.items():
-            table.to_parquet(output_dir / f'{table_name}.parquet', index=False)
+    for table_name, table in result.items():
+        table.to_parquet(RESULTS / f'{table_name}.parquet', index=False)
 
 
 if __name__ == "__main__":

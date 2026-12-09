@@ -1,6 +1,6 @@
 # StepwiseAlpha · 双向逐步回归驱动的沪深 A 股日频因子预测与开盘组合回测
 
-用 32 个因子预测个股下一持有期的开盘到开盘收益，对全因子回归和双向逐步回归信号分别构建优化组合并回测。
+用 32 个因子预测个股下一持有期的开盘到开盘收益，并使用双向逐步回归信号构建优化组合进行回测。
 
 [阅读研究报告（PDF）](report/report.pdf) · [报告源文件](report/report.tex) · [组合绩效](performance/performance.py)
 
@@ -39,6 +39,6 @@ conda activate stepwisealpha
 | 1 | `python data/data.py` | 原始行情与行业分类保存至 `data/raw/`，清洗后生成 `data/processed/panel.parquet` 和 `data/processed/index.parquet` |
 | 2 | `python factor_exposure/factor_exposure.py` | 生成 `factor_exposure/factor_exposure.parquet` |
 | 3 | `python return_pre/return_pre.py` | 全因子与逐步预测分别写入 `return_pre/all_factor/` 和 `return_pre/stepwise_factor/` |
-| 4 | `python backtest/backtest.py` | 在 `backtest/` 下生成 `all_optimized/` 和 `stepwise_optimized/` 两套账户 |
+| 4 | `python backtest/backtest.py` | 运行逐步回归优化组合，将账户、持仓和成交记录直接保存到 `backtest/` |
 | 5 | `python performance/performance.py` | 使用账户记录和沪深 300 行情，打印绩效表，将净值与回撤双面板图、每日双边换手率图保存至 `performance/` |
 

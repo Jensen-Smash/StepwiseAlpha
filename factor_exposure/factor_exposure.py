@@ -19,6 +19,29 @@ FACTOR_EXPOSURE_START = pd.Timestamp('20260101')
 keys = ['trade_date', 'ts_code']
 
 
+def residualize_alpha_exposures(factor_exposure):
+    """按交易日剔除 Alpha 的线性风格暴露。"""
+    style_cols = [f'style{i}' for i in range(1, 8)]
+    alpha_cols = [f'alpha{i}' for i in range(1, 24)]
+    residuals = pd.DataFrame(np.nan, index=factor_exposure.index, columns=alpha_cols)
+
+    for _, sample in factor_exposure.groupby('trade_date', sort=False):
+        valid = sample.dropna(subset=style_cols + alpha_cols)
+        if len(valid) < 2:
+            continue
+
+        styles = valid[style_cols].to_numpy()
+        alphas = valid[alpha_cols].to_numpy()
+        design = np.column_stack([np.ones(len(valid)), styles])
+        coefficients, _, rank, _ = np.linalg.lstsq(design, alphas, rcond=None)
+        if len(valid) <= rank:
+            continue
+
+        residuals.loc[valid.index, alpha_cols] = alphas - design @ coefficients
+
+    return residuals
+
+
 def main():
     panel = pd.read_parquet(PANEL, columns=keys + [
         'total_mv', 'pb', 'ps_ttm', 'open_hfq', 'high_hfq', 'low_hfq', 'close_hfq',
@@ -58,8 +81,8 @@ def main():
         'alpha12': alpha_factor.compute_alpha12,
         'alpha13': alpha_factor.compute_alpha13,
         'alpha14': alpha_factor.compute_alpha14,
-        'alpha15': alpha_factor.compute_alpha15,
-        'alpha16': partial(alpha_factor.compute_alpha16, index=index),
+        'alpha15': partial(alpha_factor.compute_alpha15, index=index),
+        'alpha16': alpha_factor.compute_alpha16,
         'alpha17': alpha_factor.compute_alpha17,
         'alpha18': alpha_factor.compute_alpha18,
         'alpha19': alpha_factor.compute_alpha19,
@@ -67,7 +90,6 @@ def main():
         'alpha21': alpha_factor.compute_alpha21,
         'alpha22': alpha_factor.compute_alpha22,
         'alpha23': alpha_factor.compute_alpha23,
-        'alpha24': alpha_factor.compute_alpha24,
     }
     factor_cols = list(factor_calculators)
     factor_exposure_parts = []
@@ -99,6 +121,9 @@ def main():
         mean = daily.transform('mean')
         std = daily.transform('std')
         factor_exposure[col] = (values - mean) / std.where(std > 0, np.nan)
+
+    alpha_residuals = residualize_alpha_exposures(factor_exposure)
+    factor_exposure[alpha_residuals.columns] = alpha_residuals
 
     factor_exposure.to_parquet(FACTOR_EXPOSURE_OUTPUT, index=False)
     print(f'因子暴露文件已保存至 {FACTOR_EXPOSURE_OUTPUT}', flush=True)

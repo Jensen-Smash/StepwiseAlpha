@@ -14,7 +14,7 @@ RETURN_OPEN_PRE_ALL = PROJECT_ROOT / 'return_pre/all_factor/return_open_pre_all.
 RETURN_OPEN_PRE_STEPWISE = PROJECT_ROOT / 'return_pre/return_open_pre_stepwise.parquet'
 
 BACKTEST_START = pd.Timestamp('20260501')
-BACKTEST_END = pd.Timestamp('20261130')
+BACKTEST_END = pd.Timestamp('20261030')
 
 # 初始资金
 INITIAL_CAPITAL = 1000000.0

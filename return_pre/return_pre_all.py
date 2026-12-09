@@ -9,6 +9,7 @@ def return_all(full_data, calendar, factor_exposure, *, factor_cols, keys, windo
     for date, group in full_data.groupby('trade_date', sort=False):
         model.fit(group[factor_cols], group['return_open'])
         coefficients[date] = model.coef_
+        print(f'{pd.Timestamp(date):%Y-%m-%d} 全因子策略回归计算完成', flush=True)
     factor_return = pd.DataFrame.from_dict(coefficients, orient='index', columns=factor_cols)
     factor_return.index = pd.DatetimeIndex(factor_return.index, name='trade_date')
 

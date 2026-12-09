@@ -47,6 +47,7 @@ def return_stepwise(full_data, calendar, factor_exposure, *, factor_cols, keys, 
         selection.loc[date] = False
         selection.loc[date, names] = True
         daily.loc[date, names] = beta
+        print(f'{pd.Timestamp(date):%Y-%m-%d} 双向逐步策略回归计算完成', flush=True)
 
     ages = np.arange(window - 1, -1, -1)
     time_weights = np.exp2(-ages / STEPWISE_HALF_LIFE)

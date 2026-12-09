@@ -95,5 +95,5 @@ config.local.*
 Thumbs.db
 
 # 研究报告引用的图表
-!/research/plot/nav_drawdown.png
-!/research/plot/turnover.png
+!/performance/nav_drawdown.png
+!/performance/turnover.png

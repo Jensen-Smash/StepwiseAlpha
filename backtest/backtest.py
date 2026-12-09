@@ -1,15 +1,10 @@
-"""按日开盘执行三组回测并保存账户、持仓和成交记录。"""
+"""按日开盘回测两套预测信号的优化组合，保存账户、持仓和成交记录。"""
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
+
+import cvxpy as cp
 import numpy as np
 import pandas as pd
-if __package__:
-    from .backtest_equal import equal_targets
-    from .backtest_optimized import optimized_targets
-else:
-    from backtest_equal import equal_targets
-    from backtest_optimized import optimized_targets
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PANEL = PROJECT_ROOT / 'data/processed/panel.parquet'
@@ -19,7 +14,7 @@ RETURN_OPEN_PRE_ALL = PROJECT_ROOT / 'return_pre/all_factor/return_open_pre_all.
 RETURN_OPEN_PRE_STEPWISE = PROJECT_ROOT / 'return_pre/stepwise_factor/return_open_pre_stepwise.parquet'
 
 BACKTEST_START = pd.Timestamp('20260501')
-BACKTEST_END = pd.Timestamp('20260731')
+BACKTEST_END = pd.Timestamp('20261130')
 
 # 初始资金
 INITIAL_CAPITAL = 1000000.0
@@ -34,24 +29,13 @@ SELL_RATE = COMMISSION_RATE + TRANSFER_FEE + STAMP_TAX    # 佣金 + 过户费 +
 
 # 风险窗口与惩罚强度
 RISK_WINDOW = 120
+MIN_PREDICTED_RETURN = 0.001
+WEIGHT_L2_LAMBDA = 0.01  # 权重平方和惩罚
+INDUSTRY_WEIGHT_CAP = 0.25
+INDUSTRY_PENALTY_LAMBDA = 0.2  # 行业超限部分的平方惩罚
+RISK_LAMBDA = 3
+UNKNOWN_INDUSTRY = 'Unknown'
 
-
-DELISTING_PERIODS = {
-    '000622.SZ': ('2025-06-25', '2025-07-15'),
-    '600387.SH': ('2025-06-16', '2025-07-04'),
-    '002750.SZ': ('2025-06-06', '2025-06-26'),
-    '600225.SH': ('2025-02-07', '2025-02-27'),
-    '300379.SZ': ('2025-12-30', '2026-01-21'),
-    '300630.SZ': ('2025-04-28', '2025-05-21'),
-    '300208.SZ': ('2025-06-30', '2025-07-18'),
-    '301139.SZ': ('2026-09-30', '2026-10-27'),
-}
-SHARE_EXCHANGE_EVENTS = [
-    ('601995.SH', pd.Timestamp('2026-10-19'), pd.Timestamp('2026-10-29'),
-     {'601059.SH': 0.5210, '601198.SH': 0.4376}),
-    ('600150.SH', pd.Timestamp('2025-09-05'), pd.Timestamp('2025-09-16'),
-     {'601989.SH': 0.1339}),
-]
 
 POSITION_COLS = [
     'trade_date',           # 持仓快照日期
@@ -105,7 +89,7 @@ class MarketData:
 def load_market_data():
     panel = pd.read_parquet(PANEL, columns=
         ['trade_date', 'ts_code',
-        'open', 'close', 
+        'open',
         'open_hfq', 'close_hfq', 
         'return_open', 'ST', 'suspend', 'open_limit_up', 'open_limit_down', 'l1_code',]
         ).sort_values(['ts_code', 'trade_date']).reset_index(drop=True)
@@ -135,12 +119,6 @@ def load_market_data():
     panel['previous_close_date'] = close_date.groupby(panel['ts_code'], sort=False).transform(
         lambda s: s.ffill().shift(1)
     )
-    panel['delisting_period'] = False
-    for code, (start, end) in DELISTING_PERIODS.items():
-        panel.loc[
-            panel['ts_code'].eq(code) & panel['trade_date'].between(start, end),
-            'delisting_period',
-        ] = True
     risk_returns = panel.pivot(index='trade_date', columns='ts_code', values='return_open').sort_index()
     risk_history_complete = (
         np.isfinite(risk_returns).rolling(RISK_WINDOW).sum().eq(RISK_WINDOW).shift(1, fill_value=False)
@@ -149,29 +127,9 @@ def load_market_data():
     return MarketData(backtest_dates, previous_trade_date, market_quotes, risk_returns, risk_history_complete)
 
 
-def update_position(date, position, quotes, market_quotes):
-    """Apply share exchanges, then mark holdings using prices known at the open."""
-    quantities = position.set_index('ts_code')['quantity_hfq'].astype(float).copy()
-    for replacement_code, delist_date, listing_date, ratios in SHARE_EXCHANGE_EVENTS:
-        exchanging = quantities.index.intersection(list(ratios))
-        if date < delist_date or exchanging.empty:
-            continue
-        for code in exchanging:
-            history = market_quotes.xs(code, level='ts_code').loc[lambda d: d.index < delist_date]
-            last_quote = history.loc[history['close'].gt(0) & history['close_hfq'].gt(0)].iloc[-1]
-            if date < listing_date:
-                quotes.loc[code] = last_quote
-                quotes.loc[code, ['suspend', 'previous_close', 'previous_close_date']] = [
-                    True, last_quote['close_hfq'], last_quote.name,
-                ]
-                continue
-            old_quantity = quantities.pop(code)
-            target_quote = quotes.loc[replacement_code]
-            old_adjustment = last_quote['close_hfq'] / last_quote['close']
-            target_adjustment = target_quote['open_hfq'] / target_quote['open']
-            new_quantity = old_quantity * old_adjustment * ratios[code] / target_adjustment
-            quantities.loc[replacement_code] = quantities.get(replacement_code, 0.0) + new_quantity
-
+def update_position(date, position, quotes):
+    """Mark holdings using prices known at the open."""
+    quantities = position.set_index('ts_code')['quantity_hfq'].astype(float)
     is_open = quotes['suspend'].eq(False)
     quotes['open_trade_status'] = np.where(quotes['suspend'].eq(True), 'suspended', 'normal')
     limit_flags = quotes.loc[is_open, ['open_limit_up', 'open_limit_down']]
@@ -239,7 +197,6 @@ def execute_forced_exits(date, position, quotes, predictions,
     missing_prediction = predictions.reindex(held_quantities.index).isna()
     reasons.loc[missing_prediction] = 'missing_prediction_exit'
     reasons.loc[held_quotes['ST'].eq(True)] = 'ST_exit'
-    reasons.loc[held_quotes['delisting_period']] = 'delisting_exit'
     must_exit = reasons.notna()
     can_exit = must_exit & held_quotes['can_sell']
     blocked = must_exit & ~held_quotes['can_sell']
@@ -299,7 +256,100 @@ def record_account(date, position, cash, daily_trades, account_before):
     }
 
 
-def run_strategy(return_open_pre, build_targets, market, *, require_valid_predictions=False):
+def build_candidates(quotes, predictions, position, has_risk_history, risk_window):
+    """Include all eligible stocks and all adjustable existing holdings."""
+    has_risk_history = has_risk_history.reindex(quotes.index, fill_value=False)
+    held_codes = position['ts_code']
+    held_limit_up = quotes['open_trade_status'].eq('limit_up') & quotes.index.isin(held_codes)
+    eligible = (
+        (quotes['can_buy'] | held_limit_up) & quotes['ST'].eq(False)
+        & predictions.ge(MIN_PREDICTED_RETURN) & has_risk_history
+    )
+    eligible_codes = predictions.loc[eligible].index
+    missing_history = ~has_risk_history.reindex(held_codes)
+    if missing_history.any():
+        missing = held_codes.loc[missing_history.to_numpy()].tolist()
+        raise ValueError(f'可交易旧持仓缺少完整的 {risk_window} 日收益: {missing}')
+    return pd.Index(sorted(set(eligible_codes) | set(held_codes)), name='ts_code')
+
+
+def optimize_weights(predictions, old_weights, covariance, industry_matrix,
+                     fixed_industry_weights, tradable_fraction, lower_weights, upper_weights, *, buy_rate, sell_rate):
+    """Optimize remaining holdings after mandatory sales have been settled."""
+    if WEIGHT_L2_LAMBDA < 0 or INDUSTRY_PENALTY_LAMBDA < 0:
+        raise ValueError("权重惩罚系数必须非负")
+    weights = cp.Variable(len(predictions))
+    weight_change = weights - old_weights
+    fee_fraction = (buy_rate * cp.sum(cp.pos(weight_change))
+            + sell_rate * cp.sum(cp.pos(-weight_change)))
+    portfolio_variance = cp.quad_form(weights, cp.psd_wrap(covariance))
+    weight_penalty = WEIGHT_L2_LAMBDA * cp.sum_squares(weights)
+    industry_weights = fixed_industry_weights + industry_matrix @ weights
+    industry_excess = cp.pos(industry_weights - INDUSTRY_WEIGHT_CAP)
+    industry_penalty = INDUSTRY_PENALTY_LAMBDA * cp.sum_squares(industry_excess)
+    problem = cp.Problem(
+        cp.Maximize(predictions @ weights - fee_fraction - RISK_LAMBDA * portfolio_variance - weight_penalty - industry_penalty),
+        [weights >= lower_weights, weights <= upper_weights,
+         cp.sum(weights) + fee_fraction <= tradable_fraction],
+    )
+    problem.solve(solver=cp.CLARABEL, tol_gap_abs=1e-9, tol_gap_rel=1e-9,
+                  tol_feas=1e-10, max_iter=500)
+    if problem.status != cp.OPTIMAL:
+        raise RuntimeError(f'组合优化失败: {problem.status}')
+    return np.maximum(weights.value, 0.0)
+
+
+def optimized_targets(date, position, quotes, predictions, capital_available, *, market, risk_window, buy_rate, sell_rate):
+    """Optimize only the remaining account, using capital after forced-exit fees."""
+    held_quantities = position.set_index('ts_code')['quantity_hfq']
+    target_quantities = held_quantities.copy()
+    is_fixed = (
+        position['open_trade_status'].eq('suspended')
+        | position['ts_code'].isin(quotes.index[quotes['forced_exit_blocked']])
+    )
+    candidate_codes = build_candidates(quotes, predictions, position.loc[~is_fixed], market.risk_history_complete.loc[date], risk_window)
+    if not candidate_codes.empty and capital_available > 0:
+        fixed_positions = position.loc[is_fixed]
+        fixed_values = fixed_positions['quantity_hfq'] * fixed_positions['last_valid_price']
+        fixed_by_industry = fixed_values.groupby(fixed_positions['l1_code'].fillna(UNKNOWN_INDUSTRY)).sum()
+        industries = quotes.loc[candidate_codes, 'l1_code'].fillna(UNKNOWN_INDUSTRY)
+        industry_membership = pd.get_dummies(industries, dtype=float).T
+        industry_matrix = industry_membership.to_numpy()
+        history_end = market.risk_returns.index.get_loc(date)
+        return_history = market.risk_returns.iloc[history_end - risk_window:history_end]
+        covariance = return_history[candidate_codes].cov().to_numpy()
+        old_quantities = held_quantities.reindex(candidate_codes, fill_value=0)
+        raw_open = quotes.loc[candidate_codes, 'open']
+        adjusted_open = quotes.loc[candidate_codes, 'open_hfq']
+        old_weights = (old_quantities * adjusted_open / capital_available).to_numpy()
+        can_buy = quotes.loc[candidate_codes, 'can_buy']
+        can_sell = quotes.loc[candidate_codes, 'can_sell']
+        lower_weights = np.where(can_sell, 0.0, old_weights)
+        upper_weights = np.where(can_buy, 1.0, old_weights)
+        fixed_industry_weights = fixed_by_industry.reindex(industry_membership.index, fill_value=0) / capital_available
+        weights = optimize_weights(
+            predictions.loc[candidate_codes].to_numpy(), old_weights,
+            covariance, industry_matrix, fixed_industry_weights.to_numpy(),
+            (capital_available - fixed_values.sum()) / capital_available,
+            lower_weights, upper_weights, buy_rate=buy_rate, sell_rate=sell_rate,
+        )
+        target_quantities = target_quantities.reindex(target_quantities.index.union(candidate_codes), fill_value=0)
+        target_amount = weights * capital_available
+        shares = np.floor(target_amount / raw_open)
+        quantities = shares * (raw_open / adjusted_open)
+        quantities = quantities.clip(
+            lower=old_quantities.where(~can_sell), upper=old_quantities.where(~can_buy),
+        )
+        target_quantities.loc[candidate_codes] = quantities.where(
+            ~np.isclose(quantities, old_quantities, rtol=0, atol=1e-10), old_quantities,
+        )
+    return target_quantities
+
+
+def run_optimized_backtest(return_open_pre, market):
+    if market.risk_returns.index.get_loc(market.backtest_dates[0]) < RISK_WINDOW:
+        raise ValueError('回测开始前不足风险估计所需的交易日历史')
+
     forecasts = (
         return_open_pre.set_index(['trade_date', 'ts_code'])['return_open_pre']
         .sort_index()
@@ -314,13 +364,13 @@ def run_strategy(return_open_pre, build_targets, market, *, require_valid_predic
 
     for date in market.backtest_dates:
         quotes = market.market_quotes.xs(date, level='trade_date').copy()
-        position, quotes = update_position(date, position, quotes, market.market_quotes)
+        position, quotes = update_position(date, position, quotes)
         account_before = summarize_before_rebalance(position, cash)
         signal_date = market.previous_trade_date[date]
         if signal_date not in signal_dates:
             raise ValueError(f'{date.date()}: 缺少前一交易日 {signal_date.date()} 的预测')
         predictions = forecasts.xs(signal_date, level='trade_date').reindex(quotes.index)
-        if require_valid_predictions and not predictions.notna().any():
+        if not predictions.notna().any():
             raise ValueError(f'{date.date()}: 前一交易日预测全部无效')
         position, cash, forced_trades = execute_forced_exits(
             date, position, quotes, predictions, cash,
@@ -328,9 +378,9 @@ def run_strategy(return_open_pre, build_targets, market, *, require_valid_predic
         capital_available = cash + (
             position['quantity_hfq'] * position['last_valid_price']
         ).sum()
-        target_quantities = build_targets(
-            date, position, quotes, predictions,
-            capital_available,
+        target_quantities = optimized_targets(
+            date, position, quotes, predictions, capital_available,
+            market=market, risk_window=RISK_WINDOW, buy_rate=BUY_RATE, sell_rate=SELL_RATE,
         )
         held_quantities = position.set_index("ts_code")["quantity_hfq"]
         rebalance_trades = make_trade_plan(date, held_quantities, target_quantities, quotes)
@@ -342,6 +392,7 @@ def run_strategy(return_open_pre, build_targets, market, *, require_valid_predic
         account_rows.append(record_account(date, position, cash, daily_trades, account_before))
         position_history.append(position)
         trade_history.append(daily_trades)
+        print(f'{date:%Y-%m-%d} 优化策略调仓完成', flush=True)
 
     return {
         'account_record': pd.DataFrame(account_rows, columns=ACCOUNT_COLS),
@@ -350,27 +401,12 @@ def run_strategy(return_open_pre, build_targets, market, *, require_valid_predic
     }
 
 
-def run_equal_backtest(return_open_pre, market):
-    build_targets = partial(equal_targets, buy_rate=BUY_RATE, sell_rate=SELL_RATE)
-    return run_strategy(return_open_pre, build_targets, market)
-
-
-def run_optimized_backtest(return_open_pre, market):
-    if market.risk_returns.index.get_loc(market.backtest_dates[0]) < RISK_WINDOW:
-        raise ValueError('回测开始前不足风险估计所需的交易日历史')
-    build_targets = partial(optimized_targets, market=market, risk_window=RISK_WINDOW,
-                            buy_rate=BUY_RATE, sell_rate=SELL_RATE)
-    return run_strategy(return_open_pre, build_targets, market, require_valid_predictions=True)
-
-
 def main():
     market = load_market_data()
     return_open_pre_all = pd.read_parquet(RETURN_OPEN_PRE_ALL)
     return_open_pre_stepwise = pd.read_parquet(RETURN_OPEN_PRE_STEPWISE)
 
     strategy_results = {
-        'all_equal': run_equal_backtest(return_open_pre_all, market),
-        'stepwise_equal': run_equal_backtest(return_open_pre_stepwise, market),
         'stepwise_optimized': run_optimized_backtest(return_open_pre_stepwise, market),
     }
 

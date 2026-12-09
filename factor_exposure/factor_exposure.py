@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -860,42 +861,46 @@ def main():
         ]
         ] = np.nan
 
-    factor_exposure_parts = [
-        compute_factor1(panel),
-        compute_factor2(panel),
-        compute_factor3(panel),
-        compute_factor4(panel),
-        compute_factor5(panel),
-        compute_factor6(panel),
-        compute_factor7(panel),
-        compute_factor8(panel),
-        compute_factor9(panel),
-        compute_factor10(panel),
-        compute_factor11(panel),
-        compute_factor12(panel),
-        compute_factor13(panel),
-        compute_factor14(panel),
-        compute_factor15(panel),
-        compute_factor16(panel),
-        compute_factor17(panel),
-        compute_factor18(panel),
-        compute_factor19(panel),
-        compute_factor20(panel),
-        compute_factor21(panel, index),
-        compute_factor22(panel, index),
-        compute_factor23(panel),
-        compute_factor24(panel),
-        compute_factor25(panel),
-        compute_factor26(panel),
-        compute_factor27(panel),
-        compute_factor28(panel),
-        compute_factor29(panel),
-        compute_factor30(panel),
-        compute_factor31(panel),
-        compute_factor32(panel),
+    factor_calculators = [
+        compute_factor1,
+        compute_factor2,
+        compute_factor3,
+        compute_factor4,
+        compute_factor5,
+        compute_factor6,
+        compute_factor7,
+        compute_factor8,
+        compute_factor9,
+        compute_factor10,
+        compute_factor11,
+        compute_factor12,
+        compute_factor13,
+        compute_factor14,
+        compute_factor15,
+        compute_factor16,
+        compute_factor17,
+        compute_factor18,
+        compute_factor19,
+        compute_factor20,
+        partial(compute_factor21, index=index),
+        partial(compute_factor22, index=index),
+        compute_factor23,
+        compute_factor24,
+        compute_factor25,
+        compute_factor26,
+        compute_factor27,
+        compute_factor28,
+        compute_factor29,
+        compute_factor30,
+        compute_factor31,
+        compute_factor32,
     ]
+    factor_cols = [f'factor{i}' for i in range(1, len(factor_calculators) + 1)]
+    factor_exposure_parts = []
+    for col, compute_factor in zip(factor_cols, factor_calculators):
+        factor_exposure_parts.append(compute_factor(panel))
+        print(f'{col} 计算完成', flush=True)
 
-    factor_cols = [f'factor{i}' for i in range(1, 33)]
     factor_exposure = panel[keys + ['suspend', 'ST']].copy()
     for part in factor_exposure_parts:
         factor_exposure = factor_exposure.merge(part, on=keys, how='left', validate='one_to_one')
@@ -908,14 +913,21 @@ def main():
         .reset_index(drop=True)
     )
 
+    trade_dates = factor_exposure['trade_date']
     for col in factor_cols:
-        values = factor_exposure[col]
-        daily = values.groupby(factor_exposure['trade_date'], sort=False)
+        values = factor_exposure[col].replace([np.inf, -np.inf], np.nan)
+        daily = values.groupby(trade_dates, sort=False)
+        lower = daily.transform('quantile', q=0.05)
+        upper = daily.transform('quantile', q=0.95)
+        values = values.clip(lower=lower, upper=upper)
+
+        daily = values.groupby(trade_dates, sort=False)
         mean = daily.transform('mean')
         std = daily.transform('std')
         factor_exposure[col] = (values - mean) / std.where(std > 0, np.nan)
 
     factor_exposure.to_parquet(FACTOR_EXPOSURE_OUTPUT, index=False)
+    print(f'因子暴露文件已保存至 {FACTOR_EXPOSURE_OUTPUT}', flush=True)
 
 
 if __name__ == "__main__":

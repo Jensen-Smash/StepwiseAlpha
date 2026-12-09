@@ -53,6 +53,7 @@ def main():
     result_all['factor_return'].to_parquet(FACTOR_RETURN_ALL, index=False)
     result_all['factor_return_pre'].to_parquet(FACTOR_RETURN_PRE_ALL, index=False)
     result_all['return_open_pre'].to_parquet(RETURN_OPEN_PRE_ALL, index=False)
+    print(f'全因子策略结果文件已保存至 {ALL_FACTOR_DIR}', flush=True)
 
     result_stepwise = return_stepwise(
         full_data, calendar, factor_exposure, factor_cols=factor_cols, keys=keys, window=RETURN_PRE_WD
@@ -61,6 +62,7 @@ def main():
     result_stepwise['factor_return'].to_parquet(FACTOR_RETURN_STEPWISE, index=False)
     result_stepwise['factor_return_pre'].to_parquet(FACTOR_RETURN_PRE_STEPWISE, index=False)
     result_stepwise['return_open_pre'].to_parquet(RETURN_OPEN_PRE_STEPWISE, index=False)
+    print(f'双向逐步策略结果文件已保存至 {STEPWISE_FACTOR_DIR}', flush=True)
 
 
 if __name__ == "__main__":

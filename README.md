@@ -38,7 +38,8 @@ conda activate stepwisealpha
 | --- | --- | --- |
 | 1 | `python data/data.py` | 原始行情与行业分类保存至 `data/raw/`，清洗后生成 `data/processed/panel.parquet` 和 `data/processed/index.parquet` |
 | 2 | `python factor_exposure/factor_exposure.py` | 生成 `factor_exposure/factor_exposure.parquet` |
-| 3 | `python return_pre/return_pre.py` | 将双向逐步回归的预测和因子结果写入 `return_pre/stepwise_factor/` |
-| 4 | `python backtest/backtest.py` | 运行逐步回归优化组合，将账户、持仓和成交记录直接保存到 `backtest/` |
-| 5 | `python performance/performance.py` | 使用账户记录和沪深 300 行情，打印绩效表，将净值与回撤双面板图、每日双边换手率图保存至 `performance/` |
+| 3 | `python stepwise_factor_return/stepwise_factor_return.py` | 将日度因子收益 `factor_return_stepwise.parquet` 和 Alpha 入选结果 `selected_alpha.parquet` 写入 `stepwise_factor_return/` |
+| 4 | `python return_pre/return_pre.py` | 读取日度回归结果和因子暴露，将因子收益预测及个股开盘收益预测写入 `return_pre/` |
+| 5 | `python backtest/backtest.py` | 运行逐步回归优化组合，将账户、持仓和成交记录直接保存到 `backtest/` |
+| 6 | `python performance/performance.py` | 使用账户记录和沪深 300 行情，打印绩效表，将净值与回撤双面板图、每日双边换手率图保存至 `performance/` |
 

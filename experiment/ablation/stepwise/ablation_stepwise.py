@@ -12,7 +12,8 @@ if not __package__:
     sys.path.insert(0, str(OUTPUT_DIR.parents[2]))
 
 from return_pre.factor_return_pre import smooth_coefficients
-from return_pre.return_pre import HALF_LIFE, RETURN_PRE_WD, keys, load_regression_inputs, style_cols
+from return_pre.return_pre import HALF_LIFE, RETURN_PRE_WD
+from stepwise_factor_return.stepwise_factor_return import keys, load_regression_inputs, style_cols
 
 
 def return_all(full_data, calendar, factor_exposure, *, factor_cols, keys, window, half_life):

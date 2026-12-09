@@ -22,7 +22,7 @@ keys = ['trade_date', 'ts_code']
 def residualize_alpha_exposures(factor_exposure):
     """按交易日剔除 Alpha 的线性风格暴露。"""
     style_cols = [f'style{i}' for i in range(1, 8)]
-    alpha_cols = [f'alpha{i}' for i in range(1, 24)]
+    alpha_cols = [f'alpha{i}' for i in range(1, 23)]
     residuals = pd.DataFrame(np.nan, index=factor_exposure.index, columns=alpha_cols)
 
     for _, sample in factor_exposure.groupby('trade_date', sort=False):
@@ -80,8 +80,8 @@ def main():
         'alpha11': alpha_factor.compute_alpha11,
         'alpha12': alpha_factor.compute_alpha12,
         'alpha13': alpha_factor.compute_alpha13,
-        'alpha14': alpha_factor.compute_alpha14,
-        'alpha15': partial(alpha_factor.compute_alpha15, index=index),
+        'alpha14': partial(alpha_factor.compute_alpha14, index=index),
+        'alpha15': alpha_factor.compute_alpha15,
         'alpha16': alpha_factor.compute_alpha16,
         'alpha17': alpha_factor.compute_alpha17,
         'alpha18': alpha_factor.compute_alpha18,
@@ -89,7 +89,6 @@ def main():
         'alpha20': alpha_factor.compute_alpha20,
         'alpha21': alpha_factor.compute_alpha21,
         'alpha22': alpha_factor.compute_alpha22,
-        'alpha23': alpha_factor.compute_alpha23,
     }
     factor_cols = list(factor_calculators)
     factor_exposure_parts = []

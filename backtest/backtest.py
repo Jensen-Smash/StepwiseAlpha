@@ -31,7 +31,7 @@ SELL_SLIPPAGE_RATE = 0.0005                             # 卖出滑点 5 bp
 SLIPPAGE_RATES = (BUY_SLIPPAGE_RATE, SELL_SLIPPAGE_RATE)
 
 # 风险窗口与惩罚强度
-RISK_WINDOW = 120
+RISK_WINDOW = 100
 MIN_PREDICTED_RETURN = 0.001
 WEIGHT_L2_LAMBDA = 0.01  # 权重平方和惩罚
 INDUSTRY_WEIGHT_CAP = 0.25
@@ -411,7 +411,7 @@ def run_optimized_backtest(
         account_rows.append(record_account(date, position, cash, daily_trades, account_before))
         position_history.append(position)
         trade_history.append(daily_trades)
-        print(f'{date:%Y-%m-%d} 优化策略调仓完成', flush=True)
+        print(f'{date:%Y-%m-%d} 调仓完成', flush=True)
 
     account_columns = [
         'trade_date',               # 账户记录日期

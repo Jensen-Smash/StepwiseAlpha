@@ -244,117 +244,98 @@ def compute_alpha11(panel):
 
 
 def compute_alpha12(panel):
-    """开盘价相对近期 VWAP 偏离。"""
-    T17 = 5
+    """平均相对真实波幅。"""
+    T19 = 5
 
-    alpha12 = panel[['trade_date', 'ts_code', 'open_hfq', 'close_hfq', 'vwap_hfq']].copy()
+    alpha12 = panel[['trade_date', 'ts_code', 'close_hfq', 'high_hfq', 'low_hfq']].copy()
 
-    alpha12['vwap_meanT'] = (
-        alpha12.groupby('ts_code', sort=False)['vwap_hfq']
-        .transform(lambda s: s.rolling(T17).mean())
+    alpha12['close_lag1'] = alpha12.groupby('ts_code', sort=False)['close_hfq'].shift(1)
+    alpha12['true_range'] = np.maximum(
+        alpha12['high_hfq'] - alpha12['low_hfq'],
+        np.maximum(
+            (alpha12['high_hfq'] - alpha12['close_lag1']).abs(),
+            (alpha12['low_hfq'] - alpha12['close_lag1']).abs()
+        )
     )
 
-    alpha12['open_deviation'] = alpha12['open_hfq'] - alpha12['vwap_meanT']
+    alpha12['relative_true_range'] = (
+        alpha12['true_range'] / alpha12['close_lag1']
+    )
 
-    alpha12['alpha12'] = 100 * alpha12['open_deviation'] / alpha12['vwap_meanT']
+    alpha12['alpha12'] = (
+        alpha12.groupby('ts_code', sort=False)['relative_true_range']
+        .transform(lambda s: s.rolling(T19).mean())
+    )
 
     alpha12 = alpha12[['trade_date', 'ts_code', 'alpha12']]
     return alpha12
 
 
 def compute_alpha13(panel):
-    """平均相对真实波幅。"""
-    T19 = 5
+    """波动收缩与价格走弱。"""
+    T20_SHORT = 5
+    T20_LONG = 10
 
-    alpha13 = panel[['trade_date', 'ts_code', 'close_hfq', 'high_hfq', 'low_hfq']].copy()
+    alpha13 = panel[['trade_date', 'ts_code', 'return_close']].copy()
 
-    alpha13['close_lag1'] = alpha13.groupby('ts_code', sort=False)['close_hfq'].shift(1)
-    alpha13['true_range'] = np.maximum(
-        alpha13['high_hfq'] - alpha13['low_hfq'],
-        np.maximum(
-            (alpha13['high_hfq'] - alpha13['close_lag1']).abs(),
-            (alpha13['low_hfq'] - alpha13['close_lag1']).abs()
+    alpha13['volatility_short'] = (
+        alpha13.groupby('ts_code', sort=False)['return_close']
+        .transform(lambda s: s.rolling(T20_SHORT).std()))
+    alpha13['volatility_long'] = (
+        alpha13.groupby('ts_code', sort=False)['return_close']
+        .transform(lambda s: s.rolling(T20_LONG).std()))
+
+    alpha13['ratio'] = alpha13['volatility_short'] / alpha13['volatility_long'].replace(0, np.nan)
+    alpha13['score'] = (
+        (1 - alpha13.groupby('trade_date', sort=False)['ratio'].rank(pct=True)) +
+        (1 - alpha13.groupby('trade_date', sort=False)['return_close'].rank(pct=True))
         )
-    )
-
-    alpha13['relative_true_range'] = (
-        alpha13['true_range'] / alpha13['close_lag1']
-    )
-
-    alpha13['alpha13'] = (
-        alpha13.groupby('ts_code', sort=False)['relative_true_range']
-        .transform(lambda s: s.rolling(T19).mean())
-    )
+    alpha13['alpha13'] = 100 * alpha13.groupby('trade_date', sort=False)['score'].rank(pct=True)
 
     alpha13 = alpha13[['trade_date', 'ts_code', 'alpha13']]
     return alpha13
 
 
-def compute_alpha14(panel):
-    """波动收缩与价格走弱。"""
-    T20_SHORT = 5
-    T20_LONG = 10
+def compute_alpha14(panel, index):
+    """市场下跌日的上涨比例。"""
+    RESILIENCE_WD = 60
 
-    alpha14 = panel[['trade_date', 'ts_code', 'return_close']].copy()
+    alpha14 = panel[['trade_date', 'ts_code', 'open_hfq', 'close_hfq', 'suspend', 'ST']].copy()
+    market = index.set_index('trade_date')
+    alpha14['market_open'] = alpha14['trade_date'].map(market['open'])
+    alpha14['market_close'] = alpha14['trade_date'].map(market['close'])
 
-    alpha14['volatility_short'] = (
-        alpha14.groupby('ts_code', sort=False)['return_close']
-        .transform(lambda s: s.rolling(T20_SHORT).std()))
-    alpha14['volatility_long'] = (
-        alpha14.groupby('ts_code', sort=False)['return_close']
-        .transform(lambda s: s.rolling(T20_LONG).std()))
+    valid = (
+        alpha14[['open_hfq', 'close_hfq', 'market_open', 'market_close']].notna().all(axis=1)
+        & alpha14['suspend'].eq(False)
+        & alpha14['ST'].eq(False)
+    )
+    alpha14['market_down'] = (
+        (alpha14['market_close'] < alpha14['market_open']).astype(float).where(valid)
+    )
+    alpha14['up_on_market_down'] = (
+        (alpha14['close_hfq'] > alpha14['open_hfq']).astype(float)
+        * alpha14['market_down']
+    )
 
-    alpha14['ratio'] = alpha14['volatility_short'] / alpha14['volatility_long'].replace(0, np.nan)
-    alpha14['score'] = (
-        (1 - alpha14.groupby('trade_date', sort=False)['ratio'].rank(pct=True)) +
-        (1 - alpha14.groupby('trade_date', sort=False)['return_close'].rank(pct=True))
-        )
-    alpha14['alpha14'] = 100 * alpha14.groupby('trade_date', sort=False)['score'].rank(pct=True)
+    alpha14['market_down_count'] = (
+        alpha14.groupby('ts_code', sort=False)['market_down']
+        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
+    )
+    alpha14['up_on_market_down_count'] = (
+        alpha14.groupby('ts_code', sort=False)['up_on_market_down']
+        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
+    )
+    alpha14['alpha14'] = (
+        alpha14['up_on_market_down_count']
+        / alpha14['market_down_count'].where(alpha14['market_down_count'] > 0)
+    )
 
     alpha14 = alpha14[['trade_date', 'ts_code', 'alpha14']]
     return alpha14
 
 
-def compute_alpha15(panel, index):
-    """市场下跌日的上涨比例。"""
-    RESILIENCE_WD = 60
-
-    alpha15 = panel[['trade_date', 'ts_code', 'open_hfq', 'close_hfq', 'suspend', 'ST']].copy()
-    market = index.set_index('trade_date')
-    alpha15['market_open'] = alpha15['trade_date'].map(market['open'])
-    alpha15['market_close'] = alpha15['trade_date'].map(market['close'])
-
-    valid = (
-        alpha15[['open_hfq', 'close_hfq', 'market_open', 'market_close']].notna().all(axis=1)
-        & alpha15['suspend'].eq(False)
-        & alpha15['ST'].eq(False)
-    )
-    alpha15['market_down'] = (
-        (alpha15['market_close'] < alpha15['market_open']).astype(float).where(valid)
-    )
-    alpha15['up_on_market_down'] = (
-        (alpha15['close_hfq'] > alpha15['open_hfq']).astype(float)
-        * alpha15['market_down']
-    )
-
-    alpha15['market_down_count'] = (
-        alpha15.groupby('ts_code', sort=False)['market_down']
-        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
-    )
-    alpha15['up_on_market_down_count'] = (
-        alpha15.groupby('ts_code', sort=False)['up_on_market_down']
-        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
-    )
-    alpha15['alpha15'] = (
-        alpha15['up_on_market_down_count']
-        / alpha15['market_down_count'].where(alpha15['market_down_count'] > 0)
-    )
-
-    alpha15 = alpha15[['trade_date', 'ts_code', 'alpha15']]
-    return alpha15
-
-
-def compute_alpha16(panel):
+def compute_alpha15(panel):
     """行业敏感度。"""
     INDUSTRY_BETA_WD = 10
     INDUSTRY_BETA_HL = 5
@@ -371,7 +352,7 @@ def compute_alpha16(panel):
     )
 
     industry = industry.merge(industry_index, on='trade_date', how='left')
-    industry['alpha16'] = np.nan
+    industry['alpha15'] = np.nan
     industry_weights = 2.0 ** (-np.arange(INDUSTRY_BETA_WD) / INDUSTRY_BETA_HL)
     industry_weights /= industry_weights.sum()
 
@@ -399,214 +380,214 @@ def compute_alpha16(panel):
             )
             beta = np.divide(covariance, sector_variance,
                              out=np.full_like(covariance, np.nan), where=sector_variance > 0)
-            industry.loc[group_industry.index[INDUSTRY_BETA_WD - 1:], 'alpha16'] = beta
+            industry.loc[group_industry.index[INDUSTRY_BETA_WD - 1:], 'alpha15'] = beta
 
-    industry = industry[['trade_date', 'ts_code', 'alpha16']]
+    industry = industry[['trade_date', 'ts_code', 'alpha15']]
     return industry
 
 
-def compute_alpha17(panel):
+def compute_alpha16(panel):
     """成交额变化率。"""
     T25 = 5
 
-    alpha17 = panel[['trade_date', 'ts_code', 'amount']].copy()
+    alpha16 = panel[['trade_date', 'ts_code', 'amount']].copy()
 
-    alpha17['amount_lagT'] = alpha17.groupby('ts_code', sort=False)['amount'].shift(T25)
-    alpha17['alpha17'] = (
-        alpha17['amount'] / alpha17['amount_lagT'] - 1
+    alpha16['amount_lagT'] = alpha16.groupby('ts_code', sort=False)['amount'].shift(T25)
+    alpha16['alpha16'] = (
+        alpha16['amount'] / alpha16['amount_lagT'] - 1
     ) * 100
+
+    alpha16 = alpha16[['trade_date', 'ts_code', 'alpha16']]
+    return alpha16
+
+
+def compute_alpha17(panel):
+    """成交活跃度与价格走弱。"""
+    T27_A = 10
+    T27_C = 5
+
+    alpha17 = panel[['trade_date', 'ts_code', 'amount', 'close_hfq']].copy()
+
+    alpha17['amount_meanT'] = (
+        alpha17.groupby('ts_code', sort=False)['amount']
+        .transform(lambda s: s.rolling(T27_A).mean())
+    )
+    alpha17['relative_amount'] = (
+        alpha17['amount']
+        / alpha17['amount_meanT']
+    )
+    alpha17['relative_amount_rank'] = (
+        alpha17.groupby('ts_code', sort=False)['relative_amount']
+        .transform(lambda s: s.rolling(T27_A).rank(pct=True))
+    )
+
+    alpha17['negative_price_changeT'] = (
+        alpha17.groupby('ts_code', sort=False)['close_hfq'].shift(T27_C)
+        - alpha17['close_hfq']
+    )
+    alpha17['negative_price_change_rank'] = (
+        alpha17.groupby('ts_code', sort=False)['negative_price_changeT']
+        .transform(lambda s: s.rolling(T27_C).rank(pct=True))
+    )
+
+    alpha17['alpha17'] = (
+        alpha17['relative_amount_rank'] * alpha17['negative_price_change_rank']
+    )
 
     alpha17 = alpha17[['trade_date', 'ts_code', 'alpha17']]
     return alpha17
 
 
 def compute_alpha18(panel):
-    """成交活跃度与价格走弱。"""
-    T27_A = 10
-    T27_C = 5
+    """上涨日成交量占比。"""
+    T28 = 10
 
-    alpha18 = panel[['trade_date', 'ts_code', 'amount', 'close_hfq']].copy()
+    alpha18 = panel[['trade_date', 'ts_code', 'close_hfq', 'volume']].copy()
 
-    alpha18['amount_meanT'] = (
-        alpha18.groupby('ts_code', sort=False)['amount']
-        .transform(lambda s: s.rolling(T27_A).mean())
-    )
-    alpha18['relative_amount'] = (
-        alpha18['amount']
-        / alpha18['amount_meanT']
-    )
-    alpha18['relative_amount_rank'] = (
-        alpha18.groupby('ts_code', sort=False)['relative_amount']
-        .transform(lambda s: s.rolling(T27_A).rank(pct=True))
+    alpha18['close_lag1'] = (
+        alpha18.groupby('ts_code', sort=False)['close_hfq'].shift(1)
     )
 
-    alpha18['negative_price_changeT'] = (
-        alpha18.groupby('ts_code', sort=False)['close_hfq'].shift(T27_C)
-        - alpha18['close_hfq']
+    alpha18['up'] = (
+        alpha18['close_hfq'] > alpha18['close_lag1']
+    ).astype(float)
+    alpha18.loc[
+        alpha18['close_hfq'].isna() | alpha18['close_lag1'].isna(),
+        'up'
+    ] = np.nan
+
+    alpha18['up_volume'] = alpha18['volume'] * alpha18['up']
+    alpha18['up_volume_sumT'] = (
+        alpha18.groupby('ts_code', sort=False)['up_volume']
+        .transform(lambda s: s.rolling(T28).sum())
     )
-    alpha18['negative_price_change_rank'] = (
-        alpha18.groupby('ts_code', sort=False)['negative_price_changeT']
-        .transform(lambda s: s.rolling(T27_C).rank(pct=True))
+    alpha18['volume_sumT'] = (
+        alpha18.groupby('ts_code', sort=False)['volume']
+        .transform(lambda s: s.rolling(T28).sum())
     )
 
     alpha18['alpha18'] = (
-        alpha18['relative_amount_rank'] * alpha18['negative_price_change_rank']
-    )
+        alpha18['up_volume_sumT']
+        / alpha18['volume_sumT']
+    ) * 100
 
     alpha18 = alpha18[['trade_date', 'ts_code', 'alpha18']]
     return alpha18
 
 
 def compute_alpha19(panel):
-    """上涨日成交量占比。"""
-    T28 = 10
+    """成交量加权收盘位置。"""
+    T29 = 10
 
-    alpha19 = panel[['trade_date', 'ts_code', 'close_hfq', 'volume']].copy()
+    alpha19 = panel[['trade_date', 'ts_code', 'close_hfq', 'high_hfq', 'low_hfq', 'volume']].copy()
 
-    alpha19['close_lag1'] = (
-        alpha19.groupby('ts_code', sort=False)['close_hfq'].shift(1)
+    alpha19['close_position'] = (
+        (2 * alpha19['close_hfq'] - alpha19['high_hfq'] - alpha19['low_hfq'])
+        / (alpha19['high_hfq'] - alpha19['low_hfq']).replace(0, np.nan)
     )
 
-    alpha19['up'] = (
-        alpha19['close_hfq'] > alpha19['close_lag1']
-    ).astype(float)
-    alpha19.loc[
-        alpha19['close_hfq'].isna() | alpha19['close_lag1'].isna(),
-        'up'
-    ] = np.nan
+    alpha19['weighted_position'] = alpha19['volume'] * alpha19['close_position']
 
-    alpha19['up_volume'] = alpha19['volume'] * alpha19['up']
-    alpha19['up_volume_sumT'] = (
-        alpha19.groupby('ts_code', sort=False)['up_volume']
-        .transform(lambda s: s.rolling(T28).sum())
+    alpha19['weighted_position_sumT'] = (
+        alpha19.groupby('ts_code', sort=False)['weighted_position']
+        .transform(lambda s: s.rolling(T29).sum())
     )
+
     alpha19['volume_sumT'] = (
         alpha19.groupby('ts_code', sort=False)['volume']
-        .transform(lambda s: s.rolling(T28).sum())
+        .transform(lambda s: s.rolling(T29).sum())
     )
 
     alpha19['alpha19'] = (
-        alpha19['up_volume_sumT']
+        alpha19['weighted_position_sumT']
         / alpha19['volume_sumT']
-    ) * 100
+    )
 
     alpha19 = alpha19[['trade_date', 'ts_code', 'alpha19']]
     return alpha19
 
 
 def compute_alpha20(panel):
-    """成交量加权收盘位置。"""
-    T29 = 10
+    """量增与日内收益排名相关性。"""
+    T30 = 10
 
-    alpha20 = panel[['trade_date', 'ts_code', 'close_hfq', 'high_hfq', 'low_hfq', 'volume']].copy()
+    alpha20 = panel[['trade_date', 'ts_code', 'open_hfq', 'close_hfq', 'volume']].copy()
 
-    alpha20['close_position'] = (
-        (2 * alpha20['close_hfq'] - alpha20['high_hfq'] - alpha20['low_hfq'])
-        / (alpha20['high_hfq'] - alpha20['low_hfq']).replace(0, np.nan)
+    alpha20['volume_return'] = alpha20.groupby('ts_code', sort=False)['volume'].pct_change(fill_method=None)
+
+    alpha20['intraday_return'] = (
+        (alpha20['close_hfq'] - alpha20['open_hfq'])
+        / alpha20['open_hfq']
     )
 
-    alpha20['weighted_position'] = alpha20['volume'] * alpha20['close_position']
-
-    alpha20['weighted_position_sumT'] = (
-        alpha20.groupby('ts_code', sort=False)['weighted_position']
-        .transform(lambda s: s.rolling(T29).sum())
+    alpha20['volume_return_rank'] = (
+        alpha20.groupby('trade_date')['volume_return']
+        .rank(pct=True)
+    )
+    alpha20['intraday_return_rank'] = (
+        alpha20.groupby('trade_date')['intraday_return']
+        .rank(pct=True)
     )
 
-    alpha20['volume_sumT'] = (
-        alpha20.groupby('ts_code', sort=False)['volume']
-        .transform(lambda s: s.rolling(T29).sum())
-    )
-
-    alpha20['alpha20'] = (
-        alpha20['weighted_position_sumT']
-        / alpha20['volume_sumT']
-    )
+    alpha20['alpha20'] = np.nan
+    for _, group in alpha20.groupby('ts_code', sort=False):
+        alpha20.loc[group.index, 'alpha20'] = rolling_corr(group['volume_return_rank'], group['intraday_return_rank'], T30)
 
     alpha20 = alpha20[['trade_date', 'ts_code', 'alpha20']]
     return alpha20
 
 
 def compute_alpha21(panel):
-    """量增与日内收益排名相关性。"""
-    T30 = 10
+    """成交量与最高价历史位置反向联动。"""
+    T31_RANK = 10
+    T31_CORR = 10
+    T31_MAX = 5
 
-    alpha21 = panel[['trade_date', 'ts_code', 'open_hfq', 'close_hfq', 'volume']].copy()
+    alpha21 = panel[['trade_date', 'ts_code', 'volume', 'high_hfq']].copy()
 
-    alpha21['volume_return'] = alpha21.groupby('ts_code', sort=False)['volume'].pct_change(fill_method=None)
-
-    alpha21['intraday_return'] = (
-        (alpha21['close_hfq'] - alpha21['open_hfq'])
-        / alpha21['open_hfq']
+    alpha21['vol_tsrankT'] = (
+        alpha21.groupby('ts_code', sort=False)['volume']
+        .transform(
+            lambda s: s.rolling(T31_RANK).rank(pct=True)
+        )
     )
 
-    alpha21['volume_return_rank'] = (
-        alpha21.groupby('trade_date')['volume_return']
-        .rank(pct=True)
-    )
-    alpha21['intraday_return_rank'] = (
-        alpha21.groupby('trade_date')['intraday_return']
-        .rank(pct=True)
+    alpha21['high_tsrankT'] = (
+        alpha21.groupby('ts_code', sort=False)['high_hfq']
+        .transform(
+            lambda s: s.rolling(T31_RANK).rank(pct=True)
+        )
     )
 
-    alpha21['alpha21'] = np.nan
+    alpha21['rank_corrT'] = np.nan
     for _, group in alpha21.groupby('ts_code', sort=False):
-        alpha21.loc[group.index, 'alpha21'] = rolling_corr(group['volume_return_rank'], group['intraday_return_rank'], T30)
+        alpha21.loc[group.index, 'rank_corrT'] = (
+            rolling_corr(group['vol_tsrankT'], group['high_tsrankT'], T31_CORR)
+        )
+
+    alpha21['alpha21'] = -(
+        alpha21.groupby('ts_code', sort=False)['rank_corrT']
+        .transform(lambda s: s.rolling(T31_MAX).max())
+    )
 
     alpha21 = alpha21[['trade_date', 'ts_code', 'alpha21']]
     return alpha21
 
 
 def compute_alpha22(panel):
-    """成交量与最高价历史位置反向联动。"""
-    T31_RANK = 10
-    T31_CORR = 10
-    T31_MAX = 5
-
-    alpha22 = panel[['trade_date', 'ts_code', 'volume', 'high_hfq']].copy()
-
-    alpha22['vol_tsrankT'] = (
-        alpha22.groupby('ts_code', sort=False)['volume']
-        .transform(
-            lambda s: s.rolling(T31_RANK).rank(pct=True)
-        )
-    )
-
-    alpha22['high_tsrankT'] = (
-        alpha22.groupby('ts_code', sort=False)['high_hfq']
-        .transform(
-            lambda s: s.rolling(T31_RANK).rank(pct=True)
-        )
-    )
-
-    alpha22['rank_corrT'] = np.nan
-    for _, group in alpha22.groupby('ts_code', sort=False):
-        alpha22.loc[group.index, 'rank_corrT'] = (
-            rolling_corr(group['vol_tsrankT'], group['high_tsrankT'], T31_CORR)
-        )
-
-    alpha22['alpha22'] = -(
-        alpha22.groupby('ts_code', sort=False)['rank_corrT']
-        .transform(lambda s: s.rolling(T31_MAX).max())
-    )
-
-    alpha22 = alpha22[['trade_date', 'ts_code', 'alpha22']]
-    return alpha22
-
-
-def compute_alpha23(panel):
     """成交量与收盘位置相关性。"""
     T32 = 5
 
-    alpha23 = panel[['trade_date', 'ts_code', 'high_hfq', 'low_hfq', 'close_hfq', 'volume']].copy()
-    alpha23['close_position'] = (
-        (2 * alpha23['close_hfq'] - alpha23['high_hfq'] - alpha23['low_hfq'])
-        / (alpha23['high_hfq'] - alpha23['low_hfq']).replace(0, np.nan)
+    alpha22 = panel[['trade_date', 'ts_code', 'high_hfq', 'low_hfq', 'close_hfq', 'volume']].copy()
+    alpha22['close_position'] = (
+        (2 * alpha22['close_hfq'] - alpha22['high_hfq'] - alpha22['low_hfq'])
+        / (alpha22['high_hfq'] - alpha22['low_hfq']).replace(0, np.nan)
     )
 
-    alpha23['alpha23'] = np.nan
+    alpha22['alpha22'] = np.nan
 
-    for _, group in alpha23.groupby('ts_code', sort=False):
-        alpha23.loc[group.index, 'alpha23'] = rolling_corr(group['close_position'], group['volume'], T32)
+    for _, group in alpha22.groupby('ts_code', sort=False):
+        alpha22.loc[group.index, 'alpha22'] = rolling_corr(group['close_position'], group['volume'], T32)
 
-    alpha23 = alpha23[['trade_date', 'ts_code', 'alpha23']]
-    return alpha23
+    alpha22 = alpha22[['trade_date', 'ts_code', 'alpha22']]
+    return alpha22

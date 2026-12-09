@@ -23,7 +23,7 @@ STEPWISE_HALF_LIFE = 10
 
 keys = ['trade_date', 'ts_code']
 style_cols = [f'style{i}' for i in range(1, 8)]
-alpha_cols = [f'alpha{i}' for i in range(1, 24)]
+alpha_cols = [f'alpha{i}' for i in range(1, 23)]
 stepwise_factor_cols = style_cols + alpha_cols
 # 全部因子暴露包括用于容量监控的 style8。
 factor_cols = style_cols + ['style8'] + alpha_cols

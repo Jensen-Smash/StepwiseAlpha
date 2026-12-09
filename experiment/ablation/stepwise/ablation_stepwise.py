@@ -11,7 +11,8 @@ OUTPUT_DIR = Path(__file__).resolve().parent
 if not __package__:
     sys.path.insert(0, str(OUTPUT_DIR.parents[2]))
 
-from return_pre.return_pre import RETURN_PRE_WD, STEPWISE_HALF_LIFE, keys, load_regression_inputs, style_cols
+from return_pre.factor_return_pre import smooth_coefficients
+from return_pre.return_pre import HALF_LIFE, RETURN_PRE_WD, keys, load_regression_inputs, style_cols
 
 
 def return_all(full_data, calendar, factor_exposure, *, factor_cols, keys, window, half_life):
@@ -24,12 +25,7 @@ def return_all(full_data, calendar, factor_exposure, *, factor_cols, keys, windo
     factor_return = pd.DataFrame.from_dict(coefficients, orient='index', columns=factor_cols)
     factor_return.index = pd.DatetimeIndex(factor_return.index, name='trade_date')
 
-    ages = np.arange(window - 1, -1, -1)
-    weights = np.exp2(-ages / half_life)
-    weights /= weights.sum()
-    factor_return_pre = (
-        factor_return.reindex(calendar).rolling(window).apply(weights.dot, raw=True).reset_index()
-    )
+    factor_return_pre = smooth_coefficients(factor_return.reindex(calendar), window, half_life).reset_index()
 
     return_open_pre = factor_exposure[keys + factor_cols]
     return_open_pre = return_open_pre.merge(
@@ -50,11 +46,10 @@ def return_all(full_data, calendar, factor_exposure, *, factor_cols, keys, windo
 
 
 def main():
-    all_style_cols = [*style_cols, 'style8']
-    full_data, calendar, factor_exposure = load_regression_inputs(all_style_cols)
+    full_data, calendar, factor_exposure = load_regression_inputs(style_cols)
     results = return_all(
         full_data, calendar, factor_exposure,
-        factor_cols=all_style_cols, keys=keys, window=RETURN_PRE_WD, half_life=STEPWISE_HALF_LIFE,
+        factor_cols=style_cols, keys=keys, window=RETURN_PRE_WD, half_life=HALF_LIFE,
     )
     for name, table in results.items():
         table.to_parquet(OUTPUT_DIR / f'ablation_stepwise_{name}.parquet', index=False)

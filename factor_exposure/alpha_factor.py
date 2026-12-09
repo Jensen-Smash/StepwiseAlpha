@@ -1,4 +1,4 @@
-"""计算短周期量价因子。"""
+"""计算逐步回归候选的 Alpha 暴露。"""
 import numpy as np
 import pandas as pd
 
@@ -296,42 +296,24 @@ def compute_alpha13(panel):
     return alpha13
 
 
-def compute_alpha14(panel, index):
-    """市场下跌日的上涨比例。"""
-    RESILIENCE_WD = 60
+def compute_alpha14(panel):
+    """10 日等权 Amihud 非流动性。"""
+    window = 10
 
-    alpha14 = panel[['trade_date', 'ts_code', 'open_hfq', 'close_hfq', 'suspend', 'ST']].copy()
-    market = index.set_index('trade_date')
-    alpha14['market_open'] = alpha14['trade_date'].map(market['open'])
-    alpha14['market_close'] = alpha14['trade_date'].map(market['close'])
+    alpha14 = panel[['trade_date', 'ts_code', 'return_close', 'amount']].copy()
 
-    valid = (
-        alpha14[['open_hfq', 'close_hfq', 'market_open', 'market_close']].notna().all(axis=1)
-        & alpha14['suspend'].eq(False)
-        & alpha14['ST'].eq(False)
-    )
-    alpha14['market_down'] = (
-        (alpha14['market_close'] < alpha14['market_open']).astype(float).where(valid)
-    )
-    alpha14['up_on_market_down'] = (
-        (alpha14['close_hfq'] > alpha14['open_hfq']).astype(float)
-        * alpha14['market_down']
+    alpha14['abs_return_per_amount'] = (
+        alpha14['return_close'].abs()
+        / (alpha14['amount'] * 1000)
     )
 
-    alpha14['market_down_count'] = (
-        alpha14.groupby('ts_code', sort=False)['market_down']
-        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
-    )
-    alpha14['up_on_market_down_count'] = (
-        alpha14.groupby('ts_code', sort=False)['up_on_market_down']
-        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
-    )
     alpha14['alpha14'] = (
-        alpha14['up_on_market_down_count']
-        / alpha14['market_down_count'].where(alpha14['market_down_count'] > 0)
+        alpha14.groupby('ts_code', sort=False)['abs_return_per_amount']
+        .transform(lambda s: s.rolling(window).mean())
     )
 
     alpha14 = alpha14[['trade_date', 'ts_code', 'alpha14']]
+
     return alpha14
 
 

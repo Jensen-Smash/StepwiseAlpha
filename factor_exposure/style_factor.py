@@ -1,4 +1,4 @@
-"""计算风格暴露的描述变量及 Amihud 非流动性。"""
+"""计算风格暴露的描述变量。"""
 import numpy as np
 import pandas as pd
 
@@ -177,22 +177,40 @@ def compute_style7(panel):
     return style7
 
 
-def compute_style8(panel):
-    """Amihud 非流动性。"""
-    T26 = 10
+def compute_style8(panel, index):
+    """市场下跌日的上涨比例。"""
+    RESILIENCE_WD = 60
 
-    style8 = panel[['trade_date', 'ts_code', 'return_close', 'amount']].copy()
+    style8 = panel[['trade_date', 'ts_code', 'open_hfq', 'close_hfq', 'suspend', 'ST']].copy()
+    market = index.set_index('trade_date')
+    style8['market_open'] = style8['trade_date'].map(market['open'])
+    style8['market_close'] = style8['trade_date'].map(market['close'])
 
-    style8['abs_return_per_amount'] = (
-        style8['return_close'].abs()
-        / (style8['amount'] * 1000)
+    valid = (
+        style8[['open_hfq', 'close_hfq', 'market_open', 'market_close']].notna().all(axis=1)
+        & style8['suspend'].eq(False)
+        & style8['ST'].eq(False)
+    )
+    style8['market_down'] = (
+        (style8['market_close'] < style8['market_open']).astype(float).where(valid)
+    )
+    style8['up_on_market_down'] = (
+        (style8['close_hfq'] > style8['open_hfq']).astype(float)
+        * style8['market_down']
     )
 
+    style8['market_down_count'] = (
+        style8.groupby('ts_code', sort=False)['market_down']
+        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
+    )
+    style8['up_on_market_down_count'] = (
+        style8.groupby('ts_code', sort=False)['up_on_market_down']
+        .transform(lambda s: s.rolling(RESILIENCE_WD).sum())
+    )
     style8['style8'] = (
-        style8.groupby('ts_code', sort=False)['abs_return_per_amount']
-        .transform(lambda s: s.rolling(T26).mean())
+        style8['up_on_market_down_count']
+        / style8['market_down_count'].where(style8['market_down_count'] > 0)
     )
 
     style8 = style8[['trade_date', 'ts_code', 'style8']]
-
     return style8

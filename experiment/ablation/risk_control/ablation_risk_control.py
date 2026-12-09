@@ -16,7 +16,7 @@ def main():
     market = load_market_data()
     forecasts = pd.read_parquet(RETURN_OPEN_PRE_STEPWISE)
     result = run_optimized_backtest(
-        forecasts, market, slippage_rates=(0.0001, 0.0001),
+        forecasts, market, slippage_rates=(0.0005, 0.0005),
         risk_lambda=0.0, weight_l2_lambda=0.0, industry_penalty_lambda=0.0,
     )
     for table_name, table in result.items():

@@ -10,11 +10,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PANEL = PROJECT_ROOT / 'data/processed/panel.parquet'
 RESULTS = Path(__file__).resolve().parent
 
-RETURN_OPEN_PRE_ALL = PROJECT_ROOT / 'return_pre/all_factor/return_open_pre_all.parquet'
 RETURN_OPEN_PRE_STEPWISE = PROJECT_ROOT / 'return_pre/return_open_pre_stepwise.parquet'
 
 BACKTEST_START = pd.Timestamp('20260501')
-BACKTEST_END = pd.Timestamp('20261130')
+BACKTEST_END = pd.Timestamp('20261031')
 
 # 初始资金
 INITIAL_CAPITAL = 1000000.0
@@ -31,12 +30,20 @@ SELL_SLIPPAGE_RATE = 0.0005                             # 卖出滑点 5 bp
 SLIPPAGE_RATES = (BUY_SLIPPAGE_RATE, SELL_SLIPPAGE_RATE)
 
 # 风险窗口与惩罚强度
-RISK_WINDOW = 100
+RISK_WINDOW = 60
 MIN_PREDICTED_RETURN = 0.001
-WEIGHT_L2_LAMBDA = 0.01  # 权重平方和惩罚
-INDUSTRY_WEIGHT_CAP = 0.25
-INDUSTRY_PENALTY_LAMBDA = 0.2  # 行业超限部分的平方惩罚
-RISK_LAMBDA = 3
+WEIGHT_L2_LAMBDA = 0.001  # 权重平方和惩罚
+RISK_LAMBDA = 1
+
+@dataclass(frozen=True)
+class BacktestParams:
+    risk_window: int
+    min_predicted_return: float
+    risk_lambda: float
+    weight_l2_lambda: float
+    buy_rate: float
+    sell_rate: float
+    slippage_rates: tuple[float, float]
 
 
 @dataclass
@@ -138,7 +145,7 @@ def make_position(date, quantities, quotes):
     ]]
 
 
-def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=None, *, slippage_rates=SLIPPAGE_RATES):
+def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=None, *, params):
     """Convert target quantities to actual trades, ordered sales before buys."""
     changes = target_quantities - held_quantities.reindex(target_quantities.index, fill_value=0)
     changes = changes.loc[changes.ne(0)]
@@ -149,8 +156,8 @@ def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=No
     plan['quantity_hfq'] = changes.abs()
     plan['price_hfq'] = quotes['open_hfq'].reindex(plan.index)
     plan['amount'] = plan['quantity_hfq'] * plan['price_hfq']
-    plan['fee'] = plan['amount'] * np.where(is_buy, BUY_RATE, SELL_RATE)
-    buy_slippage_rate, sell_slippage_rate = slippage_rates
+    plan['fee'] = plan['amount'] * np.where(is_buy, params.buy_rate, params.sell_rate)
+    buy_slippage_rate, sell_slippage_rate = params.slippage_rates
     plan['slippage_cost'] = plan['amount'] * np.where(is_buy, buy_slippage_rate, sell_slippage_rate)
     if reasons is None:
         plan['reason'] = pd.Series('rebalance', index=plan.index, dtype='object')
@@ -174,8 +181,7 @@ def make_trade_plan(date, held_quantities, target_quantities, quotes, reasons=No
     ]]
 
 
-def execute_forced_exits(date, position, quotes, predictions,
-                         cash, *, slippage_rates=SLIPPAGE_RATES):
+def execute_forced_exits(date, position, quotes, predictions, cash, *, params):
     """Settle mandatory sales, including fees and slippage, before rebalancing."""
     held_quantities = position.set_index('ts_code')['quantity_hfq']
     held_quotes = quotes.reindex(held_quantities.index)
@@ -189,7 +195,7 @@ def execute_forced_exits(date, position, quotes, predictions,
     quotes.loc[held_quantities.index[blocked], 'forced_exit_blocked'] = True
     target_quantities = held_quantities.copy()
     target_quantities.loc[can_exit] = 0.0
-    plan = make_trade_plan(date, held_quantities, target_quantities, quotes, reasons, slippage_rates=slippage_rates)
+    plan = make_trade_plan(date, held_quantities, target_quantities, quotes, reasons, params=params)
     cash += (plan['amount'] - plan['fee'] - plan['slippage_cost']).sum()
     remaining = position.loc[~position['ts_code'].isin(held_quantities.index[can_exit])].copy()
     return remaining, cash, plan
@@ -245,47 +251,42 @@ def record_account(date, position, cash, daily_trades, account_before):
     }
 
 
-def build_candidates(quotes, predictions, position, has_risk_history, risk_window, *,
-                     min_predicted_return=MIN_PREDICTED_RETURN):
+def build_candidates(quotes, predictions, position, has_risk_history, *, params):
     """Include all eligible stocks and all adjustable existing holdings."""
     has_risk_history = has_risk_history.reindex(quotes.index, fill_value=False)
     held_codes = position['ts_code']
     held_limit_up = quotes['open_trade_status'].eq('limit_up') & quotes.index.isin(held_codes)
     eligible = (
         (quotes['can_buy'] | held_limit_up) & quotes['ST'].eq(False)
-        & predictions.ge(min_predicted_return) & has_risk_history
+        & predictions.ge(params.min_predicted_return) & has_risk_history
     )
     eligible_codes = predictions.loc[eligible].index
     missing_history = ~has_risk_history.reindex(held_codes)
     if missing_history.any():
         missing = held_codes.loc[missing_history.to_numpy()].tolist()
-        raise ValueError(f'可交易旧持仓缺少完整的 {risk_window} 日收益: {missing}')
+        raise ValueError(f'可交易旧持仓缺少完整的 {params.risk_window} 日收益: {missing}')
     return pd.Index(sorted(set(eligible_codes) | set(held_codes)), name='ts_code')
 
 
-def optimize_weights(predictions, old_weights, covariance, industry_matrix,
-                     fixed_industry_weights, tradable_fraction, lower_weights, upper_weights, *,
-                     buy_rate, sell_rate, slippage_rates=SLIPPAGE_RATES,
-                     risk_lambda=RISK_LAMBDA, weight_l2_lambda=WEIGHT_L2_LAMBDA,
-                     industry_weight_cap=INDUSTRY_WEIGHT_CAP, industry_penalty_lambda=INDUSTRY_PENALTY_LAMBDA):
+def optimize_weights(predictions, old_weights, covariance, tradable_fraction, lower_weights, upper_weights, *, params):
     """Optimize remaining holdings after mandatory sales have been settled."""
-    if min(risk_lambda, weight_l2_lambda, industry_penalty_lambda) < 0:
+    if min(params.risk_lambda, params.weight_l2_lambda) < 0:
         raise ValueError("权重惩罚系数必须非负")
     weights = cp.Variable(len(predictions))
     weight_change = weights - old_weights
     buy_turnover = cp.sum(cp.pos(weight_change))
     sell_turnover = cp.sum(cp.pos(-weight_change))
-    fee_fraction = buy_rate * buy_turnover + sell_rate * sell_turnover
-    buy_slippage_rate, sell_slippage_rate = slippage_rates
+    fee_fraction = params.buy_rate * buy_turnover + params.sell_rate * sell_turnover
+    buy_slippage_rate, sell_slippage_rate = params.slippage_rates
     slippage_fraction = buy_slippage_rate * buy_turnover + sell_slippage_rate * sell_turnover
     execution_cost = fee_fraction + slippage_fraction
     portfolio_variance = cp.quad_form(weights, cp.psd_wrap(covariance))
-    weight_penalty = weight_l2_lambda * cp.sum_squares(weights)
-    industry_weights = fixed_industry_weights + industry_matrix @ weights
-    industry_excess = cp.pos(industry_weights - industry_weight_cap)
-    industry_penalty = industry_penalty_lambda * cp.sum_squares(industry_excess)
+    weight_penalty = params.weight_l2_lambda * cp.sum_squares(weights)
     problem = cp.Problem(
-        cp.Maximize(predictions @ weights - execution_cost - risk_lambda * portfolio_variance - weight_penalty - industry_penalty),
+        cp.Maximize(
+            predictions @ weights - execution_cost - params.risk_lambda * portfolio_variance
+            - weight_penalty
+        ),
         [weights >= lower_weights, weights <= upper_weights,
          cp.sum(weights) + execution_cost <= tradable_fraction],
     )
@@ -296,11 +297,7 @@ def optimize_weights(predictions, old_weights, covariance, industry_matrix,
     return np.maximum(weights.value, 0.0)
 
 
-def optimized_targets(date, position, quotes, predictions, capital_available, *,
-                      market, risk_window, buy_rate, sell_rate, slippage_rates=SLIPPAGE_RATES,
-                      min_predicted_return=MIN_PREDICTED_RETURN, risk_lambda=RISK_LAMBDA,
-                      weight_l2_lambda=WEIGHT_L2_LAMBDA, industry_weight_cap=INDUSTRY_WEIGHT_CAP,
-                      industry_penalty_lambda=INDUSTRY_PENALTY_LAMBDA):
+def optimized_targets(date, position, quotes, predictions, capital_available, *, market, params):
     """Optimize only the remaining account, using capital after forced exits."""
     held_quantities = position.set_index('ts_code')['quantity_hfq']
     target_quantities = held_quantities.copy()
@@ -309,19 +306,13 @@ def optimized_targets(date, position, quotes, predictions, capital_available, *,
         | position['ts_code'].isin(quotes.index[quotes['forced_exit_blocked']])
     )
     candidate_codes = build_candidates(
-        quotes, predictions, position.loc[~is_fixed], market.risk_history_complete.loc[date], risk_window,
-        min_predicted_return=min_predicted_return,
+        quotes, predictions, position.loc[~is_fixed], market.risk_history_complete.loc[date], params=params,
     )
     if not candidate_codes.empty and capital_available > 0:
-        unknown_industry = 'Unknown'
         fixed_positions = position.loc[is_fixed]
         fixed_values = fixed_positions['quantity_hfq'] * fixed_positions['last_valid_price']
-        fixed_by_industry = fixed_values.groupby(fixed_positions['l1_code'].fillna(unknown_industry)).sum()
-        industries = quotes.loc[candidate_codes, 'l1_code'].fillna(unknown_industry)
-        industry_membership = pd.get_dummies(industries, dtype=float).T
-        industry_matrix = industry_membership.to_numpy()
         history_end = market.risk_returns.index.get_loc(date)
-        return_history = market.risk_returns.iloc[history_end - risk_window:history_end]
+        return_history = market.risk_returns.iloc[history_end - params.risk_window:history_end]
         covariance = return_history[candidate_codes].cov().to_numpy()
         old_quantities = held_quantities.reindex(candidate_codes, fill_value=0)
         raw_open = quotes.loc[candidate_codes, 'open']
@@ -331,14 +322,11 @@ def optimized_targets(date, position, quotes, predictions, capital_available, *,
         can_sell = quotes.loc[candidate_codes, 'can_sell']
         lower_weights = np.where(can_sell, 0.0, old_weights)
         upper_weights = np.where(can_buy, 1.0, old_weights)
-        fixed_industry_weights = fixed_by_industry.reindex(industry_membership.index, fill_value=0) / capital_available
         weights = optimize_weights(
             predictions.loc[candidate_codes].to_numpy(), old_weights,
-            covariance, industry_matrix, fixed_industry_weights.to_numpy(),
+            covariance,
             (capital_available - fixed_values.sum()) / capital_available,
-            lower_weights, upper_weights, buy_rate=buy_rate, sell_rate=sell_rate,
-            slippage_rates=slippage_rates, risk_lambda=risk_lambda, weight_l2_lambda=weight_l2_lambda,
-            industry_weight_cap=industry_weight_cap, industry_penalty_lambda=industry_penalty_lambda,
+            lower_weights, upper_weights, params=params,
         )
         target_quantities = target_quantities.reindex(target_quantities.index.union(candidate_codes), fill_value=0)
         target_amount = weights * capital_available
@@ -356,9 +344,17 @@ def optimized_targets(date, position, quotes, predictions, capital_available, *,
 def run_optimized_backtest(
     return_open_pre, market, *, slippage_rates=SLIPPAGE_RATES, risk_window=RISK_WINDOW,
     min_predicted_return=MIN_PREDICTED_RETURN, risk_lambda=RISK_LAMBDA,
-    weight_l2_lambda=WEIGHT_L2_LAMBDA, industry_weight_cap=INDUSTRY_WEIGHT_CAP,
-    industry_penalty_lambda=INDUSTRY_PENALTY_LAMBDA,
+    weight_l2_lambda=WEIGHT_L2_LAMBDA,
 ):
+    params = BacktestParams(
+        risk_window=risk_window,
+        min_predicted_return=min_predicted_return,
+        risk_lambda=risk_lambda,
+        weight_l2_lambda=weight_l2_lambda,
+        buy_rate=BUY_RATE,
+        sell_rate=SELL_RATE,
+        slippage_rates=slippage_rates,
+    )
     if risk_window < 2:
         raise ValueError('风险窗口至少需要两个交易日')
     if market.risk_returns.index.get_loc(market.backtest_dates[0]) < risk_window:
@@ -389,20 +385,17 @@ def run_optimized_backtest(
         if not predictions.notna().any():
             raise ValueError(f'{date.date()}: 前一交易日预测全部无效')
         position, cash, forced_trades = execute_forced_exits(
-            date, position, quotes, predictions, cash, slippage_rates=slippage_rates,
+            date, position, quotes, predictions, cash, params=params,
         )
         capital_available = cash + (
             position['quantity_hfq'] * position['last_valid_price']
         ).sum()
         target_quantities = optimized_targets(
             date, position, quotes, predictions, capital_available,
-            market=market, risk_window=risk_window, buy_rate=BUY_RATE, sell_rate=SELL_RATE,
-            slippage_rates=slippage_rates, min_predicted_return=min_predicted_return,
-            risk_lambda=risk_lambda, weight_l2_lambda=weight_l2_lambda,
-            industry_weight_cap=industry_weight_cap, industry_penalty_lambda=industry_penalty_lambda,
+            market=market, params=params,
         )
         held_quantities = position.set_index("ts_code")["quantity_hfq"]
-        rebalance_trades = make_trade_plan(date, held_quantities, target_quantities, quotes, slippage_rates=slippage_rates)
+        rebalance_trades = make_trade_plan(date, held_quantities, target_quantities, quotes, params=params)
         target_quantities = target_quantities.loc[target_quantities.gt(0)]
         position, cash = execute_trade_plan(
             date, target_quantities, rebalance_trades, quotes, cash,

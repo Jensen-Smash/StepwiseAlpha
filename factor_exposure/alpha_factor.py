@@ -573,3 +573,102 @@ def compute_alpha22(panel):
 
     alpha22 = alpha22[['trade_date', 'ts_code', 'alpha22']]
     return alpha22
+
+
+def _tradable_days(panel):
+    return (panel['suspend'].eq(False) & panel['ST'].eq(False)).fillna(False)
+
+
+def _intraday_return(panel):
+    open_price = panel['open_hfq'].where(panel['open_hfq'].gt(0))
+    return (panel['close_hfq'] / open_price - 1).where(_tradable_days(panel))
+
+
+def _amount_shock(panel):
+    amount = panel['amount'].where(_tradable_days(panel) & panel['amount'].gt(0))
+    past_median = amount.groupby(panel['ts_code'], sort=False).transform(lambda s: s.shift(1).rolling(20).median())
+    return np.log(amount / past_median)
+
+
+def _tradable_close_returns(panel):
+    returns = panel['return_close']
+    return returns.where(_tradable_days(panel) & np.isfinite(returns))
+
+
+def compute_alpha23(panel):
+    """带符号的当日收盘价相对 VWAP 偏离。"""
+    vwap = panel['vwap_hfq'].where(panel['vwap_hfq'].gt(0))
+    deviation = (panel['close_hfq'] / vwap - 1).where(_tradable_days(panel))
+    return panel[['trade_date', 'ts_code']].assign(alpha23=deviation)
+
+
+def compute_alpha24(panel):
+    """当日开盘至收盘收益率。"""
+    return panel[['trade_date', 'ts_code']].assign(alpha24=_intraday_return(panel))
+
+
+def compute_alpha25(panel):
+    """近 10 日高开低收与低开高收的发生频率之差。"""
+    close = panel['close_hfq'].where(_tradable_days(panel) & panel['close_hfq'].gt(0))
+    previous_close = close.groupby(panel['ts_code'], sort=False).shift(1)
+    overnight = panel['open_hfq'] / previous_close - 1
+    intraday = _intraday_return(panel)
+    high_open_reversal = (overnight.gt(0) & intraday.lt(0)).astype(float)
+    low_open_reversal = (overnight.lt(0) & intraday.gt(0)).astype(float)
+    reversals = (high_open_reversal - low_open_reversal).where(overnight.notna() & intraday.notna())
+    frequency = reversals.groupby(panel['ts_code'], sort=False).transform(lambda s: s.rolling(10).mean())
+    return panel[['trade_date', 'ts_code']].assign(alpha25=frequency)
+
+
+def compute_alpha26(panel):
+    """当日成交额相对前 20 个交易日成交额中位数的对数比值。"""
+    return panel[['trade_date', 'ts_code']].assign(alpha26=_amount_shock(panel))
+
+
+def compute_alpha27(panel):
+    """日内收益率乘以成交额放量强度的正部。"""
+    volume_conditioned_return = _intraday_return(panel) * _amount_shock(panel).clip(lower=0)
+    return panel[['trade_date', 'ts_code']].assign(alpha27=volume_conditioned_return)
+
+
+def compute_alpha28(panel):
+    """近 3 日相对同行业其他股票的累计超额收益。"""
+    returns = _tradable_close_returns(panel)
+    industry = returns.groupby([panel['trade_date'], panel['l1_code']], sort=False)
+    peer_count = industry.transform('count') - 1
+    peer_return = (industry.transform('sum') - returns) / peer_count.where(peer_count.gt(0))
+    relative_return = (returns - peer_return).groupby(panel['ts_code'], sort=False)
+    cumulative_return = relative_return.transform(lambda s: s.rolling(3).sum())
+    return panel[['trade_date', 'ts_code']].assign(alpha28=cumulative_return)
+
+
+def compute_alpha29(panel):
+    """近 20 日最大单日收盘收益率。"""
+    returns = _tradable_close_returns(panel).groupby(panel['ts_code'], sort=False)
+    return panel[['trade_date', 'ts_code']].assign(alpha29=returns.transform(lambda s: s.rolling(20).max()))
+
+
+def compute_alpha30(panel):
+    """近 20 日最小单日收盘收益率。"""
+    returns = _tradable_close_returns(panel).groupby(panel['ts_code'], sort=False)
+    return panel[['trade_date', 'ts_code']].assign(alpha30=returns.transform(lambda s: s.rolling(20).min()))
+
+
+def compute_alpha31(panel):
+    """近 20 日负收益平方和占全部收益平方和的比例。"""
+    returns = _tradable_close_returns(panel)
+    squares = returns.pow(2)
+    downside = squares.where(returns.le(0), 0).where(returns.notna())
+    downside_sum = downside.groupby(panel['ts_code'], sort=False).transform(lambda s: s.rolling(20).sum())
+    total_sum = squares.groupby(panel['ts_code'], sort=False).transform(lambda s: s.rolling(20).sum())
+    return panel[['trade_date', 'ts_code']].assign(alpha31=downside_sum / total_sum.where(total_sum.gt(0)))
+
+
+def compute_alpha32(panel):
+    """近 20 日开盘涨停与跌停的净频率，按有效交易日计。"""
+    flags = panel[['open_limit_up', 'open_limit_down']].astype(float)
+    valid = _tradable_days(panel) & flags.notna().all(axis=1)
+    direction = (flags['open_limit_up'] - flags['open_limit_down']).where(valid, 0)
+    net_count = direction.groupby(panel['ts_code'], sort=False).transform(lambda s: s.rolling(20).sum())
+    valid_count = valid.groupby(panel['ts_code'], sort=False).transform(lambda s: s.rolling(20).sum())
+    return panel[['trade_date', 'ts_code']].assign(alpha32=net_count / valid_count.where(valid_count.gt(0)))

@@ -70,6 +70,10 @@ def compare_performance(accounts, nav, daily_returns, drawdown, turnover):
     summary.loc['累计费用（元）'] = [
         (account['buy_fee'] + account['sell_fee']).sum() for account in accounts.values()
     ] + [0.0]
+    summary.loc['累计滑点成本（元）'] = [
+        account['slippage_cost'].sum(min_count=1) if 'slippage_cost' in account else np.nan
+        for account in accounts.values()
+    ] + [np.nan]
     summary.loc['平均换手率'] = turnover.mean().tolist() + [np.nan]
     summary.loc['平均现金占比'] = [
         (account['cash_after'] / account['capital_after']).mean() for account in accounts.values()
@@ -146,15 +150,23 @@ def plot_backtest(nav, drawdown, turnover, benchmark_name, *, output_dir=PLOT_DI
     plt.close(fig)
 
 
-def main():
+def report_performance(strategies, *, output_dir=PLOT_DIR, show=False):
+    """比较各策略账户表与沪深 300 指数，打印绩效并保存图表。"""
     benchmark_open = pd.read_parquet(INDEX, columns=['trade_date', 'open']).set_index('trade_date')['open']
-    strategies = {STRATEGY_NAME: pd.read_parquet(ACCOUNT_RECORD)}
     accounts, nav, returns, drawdown, turnover = prepare_performance_inputs(
         strategies, benchmark_open
     )
     summary = compare_performance(accounts, nav, returns, drawdown, turnover)
-    print(format_summary(summary))
-    plot_backtest(nav, drawdown, turnover, BENCHMARK_NAME)
+    print(format_summary(summary), flush=True)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    plot_backtest(nav, drawdown, turnover, BENCHMARK_NAME, output_dir=output_dir, show=show)
+    return summary
+
+
+def main():
+    strategies = {STRATEGY_NAME: pd.read_parquet(ACCOUNT_RECORD)}
+    report_performance(strategies, show=True)
 
 
 if __name__ == '__main__':

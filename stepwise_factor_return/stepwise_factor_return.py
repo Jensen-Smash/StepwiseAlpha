@@ -18,27 +18,27 @@ FACTOR_RETURN_STEPWISE = OUTPUT_DIR / 'factor_return_stepwise.parquet'
 
 keys = ['trade_date', 'ts_code']
 style_cols = [f'style{i}' for i in range(1, 9)]
-alpha_cols = [f'alpha{i}' for i in range(1, 23)]
+alpha_cols = [f'alpha{i}' for i in range(1, 33)]
 factor_cols = style_cols + alpha_cols
 
 
-def stepwise_ols(sample, style_cols, alpha_cols):
+def stepwise_ols(sample, fixed_cols, alpha_cols):
     def _unit_ranks(values):
         ranks = rankdata(values, method='average')
         ranks -= ranks.mean()
         norm = np.linalg.norm(ranks)
         return ranks / norm if norm else ranks
 
-    factor_cols = style_cols + alpha_cols
+    factor_cols = fixed_cols + alpha_cols
     X = sample[factor_cols].to_numpy(dtype=float)
     y = sample['return_open'].to_numpy(dtype=float)
     actual_ranks = _unit_ranks(y)
-    fixed = tuple(range(len(style_cols)))
-    style_design = X[:, fixed]
-    style_model = LinearRegression(fit_intercept=False).fit(style_design, y)
+    fixed = tuple(range(len(fixed_cols)))
+    fixed_design = X[:, fixed]
+    fixed_model = LinearRegression(fit_intercept=False).fit(fixed_design, y)
     selected = ()
-    beta = style_model.coef_
-    score = actual_ranks @ _unit_ranks(style_model.predict(style_design))
+    beta = fixed_model.coef_
+    score = actual_ranks @ _unit_ranks(fixed_model.predict(fixed_design))
     while True:
         best = selected
         best_score = score
@@ -47,7 +47,7 @@ def stepwise_ols(sample, style_cols, alpha_cols):
             candidate = tuple(sorted(set(selected) ^ {j}))
             design = X[:, fixed + candidate]
             model = LinearRegression(fit_intercept=False).fit(design, y)
-            if model.rank_ < style_model.rank_ + len(candidate):
+            if model.rank_ < fixed_model.rank_ + len(candidate):
                 continue
             value = actual_ranks @ _unit_ranks(model.predict(design))
             if value > best_score + 1e-8:
@@ -57,12 +57,13 @@ def stepwise_ols(sample, style_cols, alpha_cols):
         selected, score, beta = best, best_score, best_beta
 
 
-def estimate_factor_returns(full_data, calendar, *, style_cols, alpha_cols):
+def estimate_factor_returns(full_data, calendar, *, style_cols, alpha_cols, industry_cols=()):
     """返回以交易日为索引的日度系数和 Alpha 入选表。"""
+    fixed_cols = [*style_cols, *industry_cols]
     selection = pd.DataFrame(pd.NA, index=calendar, columns=alpha_cols, dtype='boolean')
-    daily = pd.DataFrame(np.nan, index=calendar, columns=style_cols + alpha_cols)
+    daily = pd.DataFrame(np.nan, index=calendar, columns=fixed_cols + alpha_cols)
     for date, sample in full_data.groupby('trade_date', sort=True):
-        names, beta = stepwise_ols(sample, style_cols, alpha_cols)
+        names, beta = stepwise_ols(sample, fixed_cols, alpha_cols)
         selected = selection.columns.isin(names)
         selection.loc[date] = selected
         daily.loc[date, names] = beta
@@ -96,9 +97,19 @@ def load_regression_inputs(exposure_cols=factor_cols):
     return full_data, calendar, factor_exposure
 
 
+def load_industry_columns():
+    industry_cols = [col for col in pq.read_schema(FACTOR_EXPOSURE).names if col.startswith('industry_')]
+    if not industry_cols:
+        raise ValueError('因子暴露缺少行业哑变量，请先重新生成 factor_exposure.parquet')
+    return industry_cols
+
+
 def main():
-    full_data, calendar, _ = load_regression_inputs()
-    daily, selection = estimate_factor_returns(full_data, calendar, style_cols=style_cols, alpha_cols=alpha_cols)
+    industry_cols = load_industry_columns()
+    full_data, calendar, _ = load_regression_inputs(style_cols + industry_cols + alpha_cols)
+    daily, selection = estimate_factor_returns(
+        full_data, calendar, style_cols=style_cols, alpha_cols=alpha_cols, industry_cols=industry_cols,
+    )
     selection.reset_index().to_parquet(SELECTED_ALPHA, index=False)
     daily.reset_index().to_parquet(FACTOR_RETURN_STEPWISE, index=False)
     print(f'逐步回归的因子收益和 Alpha 入选结果已保存至 {OUTPUT_DIR}', flush=True)

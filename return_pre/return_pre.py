@@ -28,11 +28,11 @@ FACTOR_RETURN_PRE_STEPWISE = OUTPUT_DIR / 'factor_return_pre_stepwise.parquet'
 RETURN_OPEN_PRE_STEPWISE = OUTPUT_DIR / 'return_open_pre_stepwise.parquet'
 
 STYLE_RETURN_PRE_WD = 60
-STYLE_HALF_LIFE = 30
+STYLE_HALF_LIFE = 60
 ALPHA_RETURN_PRE_WD = 20
-ALPHA_HALF_LIFE = 10
+ALPHA_HALF_LIFE = 20
 INDUSTRY_RETURN_PRE_WD = 60
-INDUSTRY_HALF_LIFE = 30
+INDUSTRY_HALF_LIFE = 60
 
 def load_factor_returns():
     daily = pd.read_parquet(FACTOR_RETURN_STEPWISE).set_index('trade_date').sort_index()

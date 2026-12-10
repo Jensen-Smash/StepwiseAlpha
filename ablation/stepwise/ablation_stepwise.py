@@ -8,7 +8,7 @@ from sklearn.linear_model import LinearRegression
 
 OUTPUT_DIR = Path(__file__).resolve().parent
 if not __package__:
-    sys.path.insert(0, str(OUTPUT_DIR.parents[2]))
+    sys.path.insert(0, str(OUTPUT_DIR.parents[1]))
 
 from backtest.backtest import load_market_data, run_optimized_backtest
 from return_pre.factor_return_pre import smooth_coefficients
@@ -24,7 +24,7 @@ def forecast_style_industry_returns(full_data, calendar, factor_exposure, *, ind
     for date, group in full_data.groupby('trade_date', sort=False):
         model.fit(group[factor_cols], group['return_open'])
         coefficients[date] = model.coef_
-        print(f'{pd.Timestamp(date):%Y-%m-%d} 全风格与行业因子回归计算完成', flush=True)
+        print(f'{pd.Timestamp(date):%Y-%m-%d} 风格因子与行业因子回归计算完成', flush=True)
     factor_return = pd.DataFrame.from_dict(coefficients, orient='index', columns=factor_cols)
     factor_return.index = pd.DatetimeIndex(factor_return.index, name='trade_date')
 
@@ -43,7 +43,7 @@ def main():
     results = run_optimized_backtest(forecasts, load_market_data())
     for name, table in results.items():
         table.to_parquet(OUTPUT_DIR / f'ablation_stepwise_{name}.parquet', index=False)
-    print(f'全风格与行业因子回测结果已保存至 {OUTPUT_DIR}', flush=True)
+    print(f'仅风格因子与行业因子回测结果已保存至 {OUTPUT_DIR}', flush=True)
 
 
 if __name__ == '__main__':

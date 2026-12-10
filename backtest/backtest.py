@@ -32,7 +32,6 @@ SLIPPAGE_RATES = (BUY_SLIPPAGE_RATE, SELL_SLIPPAGE_RATE)
 # 风险窗口与惩罚强度
 RISK_WINDOW = 60
 MIN_PREDICTED_RETURN = 0.001
-WEIGHT_L2_LAMBDA = 0.001  # 权重平方和惩罚
 RISK_LAMBDA = 1
 
 @dataclass(frozen=True)
@@ -40,7 +39,6 @@ class BacktestParams:
     risk_window: int
     min_predicted_return: float
     risk_lambda: float
-    weight_l2_lambda: float
     buy_rate: float
     sell_rate: float
     slippage_rates: tuple[float, float]
@@ -270,8 +268,8 @@ def build_candidates(quotes, predictions, position, has_risk_history, *, params)
 
 def optimize_weights(predictions, old_weights, covariance, tradable_fraction, lower_weights, upper_weights, *, params):
     """Optimize remaining holdings after mandatory sales have been settled."""
-    if min(params.risk_lambda, params.weight_l2_lambda) < 0:
-        raise ValueError("权重惩罚系数必须非负")
+    if params.risk_lambda < 0:
+        raise ValueError("风险惩罚系数必须非负")
     weights = cp.Variable(len(predictions))
     weight_change = weights - old_weights
     buy_turnover = cp.sum(cp.pos(weight_change))
@@ -281,12 +279,8 @@ def optimize_weights(predictions, old_weights, covariance, tradable_fraction, lo
     slippage_fraction = buy_slippage_rate * buy_turnover + sell_slippage_rate * sell_turnover
     execution_cost = fee_fraction + slippage_fraction
     portfolio_variance = cp.quad_form(weights, cp.psd_wrap(covariance))
-    weight_penalty = params.weight_l2_lambda * cp.sum_squares(weights)
     problem = cp.Problem(
-        cp.Maximize(
-            predictions @ weights - execution_cost - params.risk_lambda * portfolio_variance
-            - weight_penalty
-        ),
+        cp.Maximize(predictions @ weights - execution_cost - params.risk_lambda * portfolio_variance),
         [weights >= lower_weights, weights <= upper_weights,
          cp.sum(weights) + execution_cost <= tradable_fraction],
     )
@@ -344,13 +338,11 @@ def optimized_targets(date, position, quotes, predictions, capital_available, *,
 def run_optimized_backtest(
     return_open_pre, market, *, slippage_rates=SLIPPAGE_RATES, risk_window=RISK_WINDOW,
     min_predicted_return=MIN_PREDICTED_RETURN, risk_lambda=RISK_LAMBDA,
-    weight_l2_lambda=WEIGHT_L2_LAMBDA,
 ):
     params = BacktestParams(
         risk_window=risk_window,
         min_predicted_return=min_predicted_return,
         risk_lambda=risk_lambda,
-        weight_l2_lambda=weight_l2_lambda,
         buy_rate=BUY_RATE,
         sell_rate=SELL_RATE,
         slippage_rates=slippage_rates,

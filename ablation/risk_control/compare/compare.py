@@ -7,7 +7,7 @@ import pandas as pd
 
 OUTPUT_DIR = Path(__file__).resolve().parent
 if not __package__:
-    sys.path.insert(0, str(OUTPUT_DIR.parents[3]))
+    sys.path.insert(0, str(OUTPUT_DIR.parents[2]))
 
 from performance.performance import ACCOUNT_RECORD, report_performance
 
